@@ -244,9 +244,10 @@ table.board .nick button{all:unset;cursor:pointer;color:var(--ink);text-decorati
 }
 
 /* 레터 카드 */
-.lthumbs{all:unset;box-sizing:border-box;display:flex;align-items:center;gap:6px;margin:10px 0 4px;cursor:pointer;max-width:100%;overflow:hidden}
-.lthumbs img{flex:none;width:64px;height:80px;object-fit:cover;border-radius:10px;border:1.5px solid var(--line);background:#FCFAF9}
-.lthumbs .more{font-size:13px;font-weight:700;color:var(--pink-d);white-space:nowrap;padding-left:4px}
+.lthumbs{all:unset;box-sizing:border-box;display:grid;grid-template-columns:repeat(4,minmax(0,72px));gap:6px;margin:10px 0 6px;cursor:pointer;max-width:100%}
+.lthumbs .th{position:relative;display:block}
+.lthumbs img{width:100%;aspect-ratio:4/5;object-fit:cover;border-radius:10px;border:1.5px solid var(--line);background:#FCFAF9}
+.lthumbs .plus{position:absolute;inset:0;display:grid;place-items:center;border-radius:10px;background:rgba(25,25,25,.45);color:#fff;font-weight:800;font-size:16px}
 .viewer{display:flex;overflow-x:auto;scroll-snap-type:x mandatory;gap:10px;margin-top:10px;-webkit-overflow-scrolling:touch;scrollbar-width:none}
 .viewer::-webkit-scrollbar{display:none}
 .viewer img{flex:none;width:100%;height:auto;scroll-snap-align:center;border-radius:16px;border:1.5px solid var(--line);background:#FCFAF9}

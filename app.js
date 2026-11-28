@@ -1203,7 +1203,9 @@ function imgUrl(path) { return `${CFG.url}/storage/v1/object/public/letters/${pa
 function letterThumbs(l) {
   const im = l.images || [];
   if (!im.length) return '';
-  return `<button class="lthumbs" data-viewer="${l.id}" aria-label="카드 ${im.length}장 보기">${im.slice(0, 4).map((x) => `<img src="${esc(imgUrl(x.path))}" alt="" loading="lazy">`).join('')}<span class="more">카드 ${im.length}장 보기 ›</span></button>`;
+  const extra = im.length - 4;
+  return `<button class="lthumbs" data-viewer="${l.id}" aria-label="카드 ${im.length}장 보기">${im.slice(0, 4).map((x, i) => `<span class="th"><img src="${esc(imgUrl(x.path))}" alt="" loading="lazy">${i === 3 && extra > 0 ? `<span class="plus">+${extra}</span>` : ''}</span>`).join('')}</button>
+    <div class="tiny" style="color:var(--pink-d);font-weight:700;margin:-2px 0 4px">눌러서 카드 ${im.length}장 보기 ›</div>`;
 }
 function openLetterViewer(lid, pid, after) {
   const l = S.data.letterById[lid];
