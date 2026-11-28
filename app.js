@@ -1,0 +1,1322 @@
+/* 리메이트 챌린지 현황판 — 화면 로직
+ * 데이터·권한은 Supabase(Postgres RLS + 함수)에서 강제한다. 이 파일은 보여 주기만 한다. */
+'use strict';
+
+const CFG = window.REMATE_CONFIG || {};
+const SITE_URL = CFG.siteUrl || (location.origin + location.pathname);
+const LS = {
+  get(k) { try { return localStorage.getItem(k); } catch { return null; } },
+  set(k, v) { try { v == null ? localStorage.removeItem(k) : localStorage.setItem(k, v); } catch { /* 저장 불가 브라우저 */ } },
+};
+/* 참여 링크(#/?k=방키)로 들어오면 방 키를 이 기기에 기억한다 */
+function readRoomKey() {
+  const h = new URLSearchParams((location.hash.split('?')[1]) || '');
+  const k = h.get('k') || new URLSearchParams(location.search).get('k');
+  if (k) { LS.set('remate-room', k); return k; }
+  return LS.get('remate-room') || '';
+}
+const ROOM = readRoomKey();
+const DEVICE = LS.get('remate-device') || (() => { const d = Math.random().toString(36).slice(2, 10); LS.set('remate-device', d); return d; })();
+const sb = window.supabase.createClient(CFG.url, CFG.key, {
+  auth: { persistSession: true, autoRefreshToken: true, storageKey: 'remate-auth', detectSessionInUrl: false },
+  global: { headers: ROOM ? { 'x-room-key': ROOM } : {} },
+});
+
+const S = {
+  me: { is_admin: false },
+  roomOk: false,
+  cohorts: [],
+  cohort: null,          // 지금 보고 있는 기수
+  data: null,            // 기수 데이터 {missions, letters, participants, checks, notices}
+  admin: null,           // 관리자 전용 데이터
+  viewWeek: null,
+  boardTab: 'upload',
+  boardSort: 'name',
+};
+
+/* ---------------- 작은 도구 ---------------- */
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const IMG = (n) => `img/${n}.png`;
+const pct = (a, b) => (b ? Math.round((a / b) * 100) : 0);
+const DOW = ['일', '월', '화', '수', '목', '금', '토'];
+
+function kstToday() {
+  return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Seoul', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+}
+function addDays(ymd, n) {
+  const [y, m, d] = ymd.split('-').map(Number);
+  const t = new Date(Date.UTC(y, m - 1, d + n));
+  return t.toISOString().slice(0, 10);
+}
+function md(ymd) { if (!ymd) return ''; const [, m, d] = ymd.split('-').map(Number); return `${m}/${d}`; }
+function mdw(ymd) { if (!ymd) return ''; const [y, m, d] = ymd.split('-').map(Number); return `${m}/${d}(${DOW[new Date(Date.UTC(y, m - 1, d)).getUTCDay()]})`; }
+function dotDate(ymd) { const [y, m, d] = ymd.split('-').map(Number); return `${y}.${m}.${d}`; }
+function ymdLong(ymd) { if (!ymd) return ''; const [y, m, d] = ymd.split('-').map(Number); return `${y}년 ${m}월 ${d}일`; }
+function dt(ts) {
+  if (!ts) return '';
+  const f = new Intl.DateTimeFormat('ko-KR', { timeZone: 'Asia/Seoul', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false });
+  return f.format(new Date(ts));
+}
+function weekRange(c, w) { const s = addDays(c.start_date, (w - 1) * 7); return [s, addDays(s, 6)]; }
+function cohortEnd(c) { return addDays(c.start_date, c.weeks * 7 - 1); }
+/* 0 = 시작 전, weeks+1 = 끝남 */
+function currentWeek(c, today = kstToday()) {
+  if (today < c.start_date) return 0;
+  const [y1, m1, d1] = c.start_date.split('-').map(Number);
+  const [y2, m2, d2] = today.split('-').map(Number);
+  const diff = Math.round((Date.UTC(y2, m2 - 1, d2) - Date.UTC(y1, m1 - 1, d1)) / 86400000);
+  return Math.min(Math.floor(diff / 7) + 1, c.weeks + 1);
+}
+function clampWeek(c, w) { return Math.max(1, Math.min(c.weeks, w)); }
+function rule(c) { const r = c.completion_rule || {}; return { uploads: Number(r.uploads_required ?? c.weeks * c.uploads_per_week), letters: Number(r.letter_missions_required ?? 0) }; }
+
+const ERR = {
+  invalid_code: '관리자 링크가 맞지 않아요. 최신 관리자 링크로 다시 열어 주세요.',
+  too_many_attempts: '여러 번 틀려서 잠시 막혔어요. 15분 뒤에 다시 해 주세요.',
+  nickname_taken: '이미 다른 리메이트가 쓰고 있는 닉네임이에요.',
+  participants_nick_uniq: '이미 다른 리메이트가 쓰고 있는 닉네임이에요.',
+  invalid_nickname: '닉네임은 1~15자로 정해 주세요.',
+  self_join_off: '지금은 직접 추가가 꺼져 있어요. 운영자에게 등록을 요청해 주세요.',
+  too_many_participants: '참가자 수가 너무 많아요. 운영자에게 문의해 주세요.',
+  room_key_invalid: '참여 링크가 바뀌었어요. 단톡방 공지의 새 링크로 다시 열어 주세요.',
+  cohort_readonly: '운영이 끝나 읽기 전용이에요.',
+  invalid_date: '이 주차 기간 안, 오늘까지의 날짜만 고를 수 있어요.',
+  mission_hidden: '아직 공개되지 않은 미션이에요.',
+  not_participant: '현황판에 등록된 참가자만 체크할 수 있어요.',
+  forbidden: '권한이 없어요.',
+  not_signed_in: '관리자 링크로 다시 열어 주세요.',
+};
+function errMsg(e) {
+  const m = (e && (e.message || e.error_description || e.msg)) || String(e);
+  for (const k of Object.keys(ERR)) if (m.includes(k)) return ERR[k];
+  if (/rate limit|too many/i.test(m)) return '요청이 많아 잠시 막혔어요. 잠시 후 다시 해 주세요.';
+  if (/Failed to fetch|NetworkError|network/i.test(m)) return '인터넷 연결을 확인해 주세요.';
+  return '문제가 생겼어요: ' + m;
+}
+async function rpc(fn, args) {
+  const { data, error } = await sb.rpc(fn, args || {});
+  if (error) throw error;
+  return data;
+}
+async function selectAll(table, build) {
+  let out = [];
+  for (let from = 0; ; from += 1000) {
+    let q = sb.from(table).select('*');
+    if (build) q = build(q);
+    const { data, error } = await q.range(from, from + 999);
+    if (error) throw error;
+    out = out.concat(data);
+    if (data.length < 1000) break;
+  }
+  return out;
+}
+
+/* ---------------- 알림·시트 ---------------- */
+function toast(msg, opt = {}) {
+  const el = document.createElement('div');
+  el.className = 'toast' + (opt.err ? ' err' : '');
+  el.innerHTML = (opt.img ? `<img src="${IMG(opt.img)}" alt="">` : '') + `<span>${esc(msg)}</span>`;
+  $('#toastRoot').appendChild(el);
+  setTimeout(() => { el.style.transition = 'opacity .3s'; el.style.opacity = '0'; setTimeout(() => el.remove(), 300); }, opt.ms || 2600);
+}
+function sparkle(target) {
+  if (!target || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  const r = target.getBoundingClientRect();
+  const marks = ['✦', '♥', '✧', '♥', '✦', '✧'];
+  marks.forEach((m, i) => {
+    const s = document.createElement('span');
+    s.className = 'sparkle';
+    s.textContent = m;
+    s.style.color = i % 2 ? '#F69DA4' : '#F6B49A';
+    s.style.left = r.left + r.width / 2 - 6 + 'px';
+    s.style.top = r.top + r.height / 2 - 10 + 'px';
+    const a = (Math.PI * 2 * i) / marks.length;
+    s.style.setProperty('--dx', Math.cos(a) * 34 + 'px');
+    s.style.setProperty('--dy', Math.sin(a) * 34 + 'px');
+    document.body.appendChild(s);
+    setTimeout(() => s.remove(), 850);
+  });
+}
+function openSheet(html, opt = {}) {
+  closeSheet();
+  const bg = document.createElement('div');
+  bg.className = 'sheet-bg';
+  bg.innerHTML = `<div class="sheet ${opt.wide ? 'wide' : ''}" role="dialog" aria-modal="true"><div class="grab"></div>${html}</div>`;
+  bg.addEventListener('click', (e) => { if (e.target === bg) closeSheet(); });
+  $('#sheetRoot').appendChild(bg);
+  document.body.style.overflow = 'hidden';
+  return bg.firstElementChild;
+}
+function closeSheet() { $('#sheetRoot').innerHTML = ''; document.body.style.overflow = ''; }
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeSheet(); });
+async function copyText(t, msg = '복사했어요') {
+  try { await navigator.clipboard.writeText(t); toast(msg); }
+  catch {
+    const ta = document.createElement('textarea'); ta.value = t; document.body.appendChild(ta); ta.select();
+    try { document.execCommand('copy'); toast(msg); } catch { prompt('아래 내용을 복사해 주세요', t); }
+    ta.remove();
+  }
+}
+function confirmSheet(title, body, okLabel = '확인', danger = false) {
+  return new Promise((res) => {
+    const el = openSheet(`<h3>${esc(title)}</h3><p class="muted">${body}</p>
+      <div class="actions"><button class="btn ghost" data-a="no">취소</button><button class="btn ${danger ? 'danger' : ''}" data-a="ok">${esc(okLabel)}</button></div>`);
+    el.querySelector('[data-a=no]').onclick = () => { closeSheet(); res(false); };
+    el.querySelector('[data-a=ok]').onclick = () => { closeSheet(); res(true); };
+  });
+}
+
+/* ---------------- 데이터 불러오기 ---------------- */
+async function loadMe() {
+  const { data: { session } } = await sb.auth.getSession();
+  if (!session) { S.me = { is_admin: false }; return; }
+  try { S.me = { is_admin: !!(await rpc('is_admin')) }; }
+  catch (e) { console.warn(e); S.me = { is_admin: false }; }
+}
+async function loadCohorts() {
+  const { data, error } = await sb.from('cohorts').select('*').order('start_date', { ascending: false });
+  if (error) throw error;
+  S.cohorts = data || [];
+  const keep = S.cohort && S.cohorts.find((c) => c.id === S.cohort.id);
+  let byRoom = null;
+  if (ROOM && !keep) { try { const id = await rpc('room_cohort'); byRoom = id && S.cohorts.find((c) => c.id === id); } catch (e) { console.warn(e); } }
+  S.cohort = keep || byRoom || S.cohorts.find((c) => c.is_current) || S.cohorts[0] || null;
+  S.roomOk = false;
+  if (S.cohort && (ROOM || S.me.is_admin)) {
+    try { S.roomOk = !!(await rpc('room_ok', { p_cohort: S.cohort.id })); } catch (e) { console.warn(e); }
+  }
+}
+function canSee() { return !!S.cohort && (S.me.is_admin || S.roomOk); }
+/* 이 기기에서 고른 "나"(참가자). 로그인 대신 기기에 기억한다. */
+function myPid() { return S.cohort ? LS.get('remate-me-' + S.cohort.id) : null; }
+function setMyPid(pid) { if (S.cohort) LS.set('remate-me-' + S.cohort.id, pid); }
+function myParticipant() {
+  const pid = myPid();
+  if (!pid || !S.data) return null;
+  return S.data.participants.find((p) => p.id === pid && p.status === 'approved') || null;
+}
+
+async function loadCohortData() {
+  const c = S.cohort;
+  if (!c || !canSee()) { S.data = null; return; }
+  const cid = c.id;
+  const [missions, letters, participants, notices] = await Promise.all([
+    selectAll('missions', (q) => q.eq('cohort_id', cid).order('week').order('sort_order')),
+    selectAll('letters', (q) => q.eq('cohort_id', cid).order('week').order('sort_order').order('published_on')),
+    selectAll('participants', (q) => q.eq('cohort_id', cid)),
+    selectAll('notices', (q) => q.eq('cohort_id', cid).order('pinned', { ascending: false }).order('created_at', { ascending: false })),
+  ]);
+  const pids = new Set(participants.map((p) => p.id));
+  const mids = missions.map((m) => m.id);
+  let checks = [];
+  if (mids.length) checks = (await selectAll('checks', (q) => q.in('mission_id', mids))).filter((k) => pids.has(k.participant_id));
+  S.data = { missions, letters, participants, checks, notices };
+  index();
+}
+function index() {
+  const D = S.data;
+  D.letterById = Object.fromEntries(D.letters.map((l) => [l.id, l]));
+  D.check = {};
+  for (const k of D.checks) (D.check[k.participant_id] ||= {})[k.mission_id] = k;
+}
+/* 참가자가 볼 수 있는 미션(관리자는 비공개도 데이터에 있으니 여기서 거른다) */
+function visibleMissions(kind, week) {
+  const D = S.data;
+  return D.missions.filter((m) => m.is_public && (!kind || m.kind === kind) && (!week || m.week === week)
+    && (m.kind === 'upload' ? m.slot <= S.cohort.uploads_per_week && m.week <= S.cohort.weeks
+      : D.letterById[m.letter_id] && D.letterById[m.letter_id].is_public))
+    .sort((a, b) => a.week - b.week || letterOrder(a) - letterOrder(b) || a.sort_order - b.sort_order || (a.slot || 0) - (b.slot || 0));
+}
+function letterOrder(m) { const l = m.letter_id && S.data.letterById[m.letter_id]; return l ? l.sort_order * 1000 + (l.number || 0) : 0; }
+function publicLetters(week) {
+  return S.data.letters.filter((l) => l.is_public && (!week || l.week === week))
+    .sort((a, b) => a.week - b.week || a.sort_order - b.sort_order || (a.published_on || '').localeCompare(b.published_on || ''));
+}
+function isDone(pid, mid) { const k = S.data.check[pid] && S.data.check[pid][mid]; return !!(k && k.done); }
+function doneCount(pid, missions) { return missions.reduce((n, m) => n + (isDone(pid, m.id) ? 1 : 0), 0); }
+function approvedParticipants() {
+  return S.data.participants.filter((p) => p.status === 'approved');
+}
+function progressOf(pid) {
+  const c = S.cohort;
+  const ups = visibleMissions('upload');
+  const lets = visibleMissions('letter');
+  const weeks = [];
+  for (let w = 1; w <= c.weeks; w++) {
+    const wu = ups.filter((m) => m.week === w);
+    const wl = lets.filter((m) => m.week === w);
+    weeks.push({ w, up: doneCount(pid, wu), upTotal: wu.length, lt: doneCount(pid, wl), ltTotal: wl.length });
+  }
+  const up = doneCount(pid, ups);
+  const lt = doneCount(pid, lets);
+  const r = rule(c);
+  const candidate = up >= r.uploads && lt >= r.letters;
+  return { weeks, up, upTotal: ups.length, lt, ltTotal: lets.length, candidate };
+}
+
+/* ---------------- 내비게이션 ---------------- */
+function navItems() {
+  const items = [];
+  if (canSee()) items.push(['home', '홈', '🏠'], ['board', '현황판', '📊'], ['letters', '레터', '💌'], ['me', '내 기록', '🗂️']);
+  if (S.me.is_admin) items.push(['admin', '관리', '🛠️']);
+  return items;
+}
+function renderNav(route) {
+  const items = navItems();
+  const html = (cls) => items.map(([r, label, ic]) => {
+    const on = route === r || (r && route.startsWith(r + '/'));
+    return `<a href="#/${r}" class="${on ? 'on' : ''}">${cls ? `<span class="ic">${ic}</span>` : ''}${label}</a>`;
+  }).join('');
+  $('#topnav').innerHTML = html(false);
+  $('#bottomnav').innerHTML = html(true);
+  $('#brandSub').textContent = S.cohort ? S.cohort.name.replace(/^리메이트\s*/, '') : '';
+}
+
+/* ---------------- 라우터 ---------------- */
+function parseHash() {
+  const h = location.hash.replace(/^#\/?/, '');
+  const [path, qs] = h.split('?');
+  return { path: path || '', params: new URLSearchParams(qs || '') };
+}
+let rendering = false;
+async function render() {
+  if (rendering) return;
+  rendering = true;
+  try { await renderInner(); }
+  catch (e) { console.error(e); $('#app').innerHTML = `<div class="card center"><p>${esc(errMsg(e))}</p><button class="btn" onclick="location.reload()">새로고침</button></div>`; }
+  finally { rendering = false; }
+}
+async function renderInner() {
+  const { path, params } = parseHash();
+  const app = $('#app');
+  app.classList.toggle('wide', path === 'board' || path.startsWith('admin'));
+
+  // 관리자 링크(#/admin?a=코드)로 열었을 때: 이 기기를 관리자로 등록
+  if (path.startsWith('admin') && params.get('a')) return adminEnter(params.get('a'));
+
+  renderNav(path);
+  if (!S.cohort || !canSee()) return renderIntro();
+  if (!S.data) await loadCohortData();
+  if (path === '' || path === 'home') {
+    const me = myParticipant();
+    if (!me) return S.me.is_admin && path === '' ? location.replace('#/admin') : renderWho();
+    return renderHome(me);
+  }
+  if (path === 'who') return renderWho();
+  if (path === 'board') return renderBoard();
+  if (path === 'letters') return renderLetters();
+  if (path === 'me') { const me = myParticipant(); return me ? renderMe(me) : renderWho(); }
+  if (path.startsWith('admin')) {
+    if (!S.me.is_admin) { location.replace('#/'); return; }
+    return renderAdmin(path.split('/')[1] || 'stats');
+  }
+  location.replace('#/');
+}
+window.addEventListener('hashchange', () => { window.scrollTo(0, 0); render(); });
+
+async function adminEnter(code) {
+  $('#app').innerHTML = '<div class="loading">관리자 확인 중…</div>';
+  try {
+    const { data: { session } } = await sb.auth.getSession();
+    if (!session) { const { error } = await sb.auth.signInAnonymously(); if (error) throw error; }
+    await rpc('redeem_admin', { p_code: code });
+    await loadMe(); await loadCohorts(); S.data = null;
+    history.replaceState(null, '', location.pathname + location.search + '#/admin');
+    toast('관리자로 열었어요. 이 기기에서는 다음부터 그냥 열려요');
+    render();
+  } catch (e) {
+    $('#app').innerHTML = `<div class="card center"><p>${esc(errMsg(e))}</p></div>`;
+  }
+}
+
+/* ---------------- 소개(참여 링크 없이 들어온 사람) ---------------- */
+function introData(c) {
+  const it = (c && c.intro) || {};
+  return {
+    title: it.title || (c ? c.name : '리메이트 챌린지'),
+    tagline: it.tagline || '4주 동안 함께 꾸준히 올리는 인스타 챌린지',
+    missions: it.missions || [],
+    how: it.how || ['인스타그램에 게시물 업로드', '카카오톡 단톡방에 게시물 링크 인증', '이 홈페이지에서 완료 체크'],
+    rewards: it.rewards || [],
+    note: it.note || '',
+  };
+}
+function renderIntro() {
+  const c = S.cohort;
+  const it = introData(c);
+  const rewardIcons = ['💌', '🏆', '🌱', '🎁'];
+  $('#app').innerHTML = `
+  ${ROOM && !S.roomOk ? '<div class="notecard" style="margin-bottom:12px">🔗 예전 참여 링크예요. 단톡방 공지에 있는 새 링크로 다시 열어 주세요.</div>' : ''}
+  <section class="hero">
+    <span class="eyebrow">by. LIMING</span>
+    <h1>${esc(it.title).replace(/(INSTAGRAM)/, '<em>$1</em>')}</h1>
+    <p>${esc(it.tagline)}</p>
+    ${c ? `<p class="period">${dotDate(c.start_date)} ~ ${dotDate(cohortEnd(c))} · ${c.weeks}주</p>` : ''}
+    <img src="${IMG('liming_basic')}" alt="리밍 캐릭터">
+  </section>
+  ${it.missions.length ? `<div class="sec-title"><h2>미션</h2></div>
+  <div class="card"><ul class="steps">${it.missions.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>
+  ${it.note ? `<p class="small muted" style="margin:8px 0 0">💡 ${esc(it.note)}</p>` : ''}</div>` : ''}
+  <div class="sec-title"><h2>인증 방법</h2></div>
+  <div class="card pink"><ul class="steps">${it.how.map((x) => `<li>${esc(x)}</li>`).join('')}</ul></div>
+  ${it.rewards.length ? `<div class="sec-title"><h2>완주 혜택</h2></div>
+  <div class="rewards">${it.rewards.map((r, i) => `<div class="reward"><span class="ic">${rewardIcons[i] || '🎁'}</span><div><b>${esc(r.title)}</b><span class="small">${esc(r.desc)}</span></div></div>`).join('')}</div>` : ''}
+  <p class="small muted center" style="margin-top:28px">참가자 현황판은 단톡방에 공유된 <b>참여 링크</b>로 열 수 있어요.</p>`;
+}
+
+/* ---------------- 나는 누구? (로그인 대신) ---------------- */
+function renderWho() {
+  renderNav('who');
+  const ps = approvedParticipants().sort((a, b) => a.nickname.localeCompare(b.nickname, 'ko'));
+  const cur = myPid();
+  const ro = S.cohort.status !== 'active';
+  $('#app').innerHTML = `
+  <div class="card" style="margin-top:6px">
+    <div class="center"><img class="peek" src="${IMG('liming_hands')}" alt=""></div>
+    <h1 class="h-cute center" style="font-size:23px;margin-top:6px">내 닉네임을 골라 주세요 💗</h1>
+    <p class="muted center small">한 번 고르면 이 휴대폰에서는 계속 기억해요.<br>다른 리메이트 이름을 고르지 않게 조심해 주세요!</p>
+    ${ps.length > 8 ? '<input type="text" id="whoSearch" placeholder="닉네임 찾기" style="margin-top:6px">' : ''}
+    <div class="row" id="whoList" style="margin-top:12px;gap:8px">${ps.map((p) => `<button class="btn ${p.id === cur ? '' : 'ghost'}" data-pick="${p.id}">${esc(p.nickname)}</button>`).join('') || '<div class="muted small">아직 등록된 닉네임이 없어요.</div>'}</div>
+    ${ro ? '' : `<hr class="soft">
+    <details ${ps.length ? '' : 'open'}><summary style="cursor:pointer;font-weight:700;color:var(--brown)">목록에 내 닉네임이 없어요</summary>
+      <form id="joinForm" style="margin-top:8px">
+        <label class="f"><span>현황판에서 쓸 닉네임 (1~15자)</span><input type="text" id="jNick" maxlength="15" required placeholder="예: 리메이트 봄"></label>
+        <div class="err" id="jErr"></div>
+        <button class="btn block" type="submit">이 닉네임으로 참여하기</button>
+      </form></details>`}
+  </div>`;
+  $$('[data-pick]').forEach((b) => (b.onclick = () => {
+    setMyPid(b.dataset.pick); S.viewWeek = null;
+    const p = ps.find((x) => x.id === b.dataset.pick);
+    toast(`${p.nickname}님, 반가워요! 💗`, { img: 'liming_basic' });
+    location.hash = '#/home'; render();
+  }));
+  if ($('#whoSearch')) $('#whoSearch').oninput = (e) => { const q = e.target.value.trim().toLowerCase(); $$('[data-pick]').forEach((b) => b.classList.toggle('hidden', q && !b.textContent.toLowerCase().includes(q))); };
+  if ($('#joinForm')) $('#joinForm').onsubmit = async (e) => {
+    e.preventDefault();
+    try {
+      const r = await rpc('self_join', { p_cohort: S.cohort.id, p_nickname: $('#jNick').value });
+      setMyPid(r.participant_id); S.data = null; S.viewWeek = null;
+      toast('함께 달려 봐요! 💗', { img: 'liming_basic' });
+      location.hash = '#/home'; render();
+    } catch (err) { $('#jErr').textContent = errMsg(err); }
+  };
+}
+
+/* ---------------- 참가자 홈 ---------------- */
+function noticesHtml(limit = 3) {
+  const ns = S.data.notices.filter((n) => n.is_public).slice(0, limit);
+  if (!ns.length) return '';
+  return `<div style="margin-bottom:14px">${ns.map((n, i) => `
+    <button class="notice ${i === 0 && n.pinned ? 'open' : ''}" data-notice>
+      <span class="chip ${n.pinned ? '' : 'brown'}">${esc(n.tag || '안내')}</span>
+      <span class="grow"><span class="t">${esc(n.title)}</span>${n.body ? `<span class="b">${esc(n.body)}</span>` : ''}<span class="tiny muted" style="display:block">${dt(n.created_at)}</span></span>
+    </button>`).join('')}</div>`;
+}
+function bindNotices(root = document) { $$('[data-notice]', root).forEach((b) => (b.onclick = () => b.classList.toggle('open'))); }
+
+const CHECK_SVG = '<svg viewBox="0 0 24 24"><path d="M5 12.5l4.2 4.2L19 7"/></svg>';
+function checkItemHtml(mission, pid, opt = {}) {
+  const k = S.data.check[pid] && S.data.check[pid][mission.id];
+  const done = !!(k && k.done);
+  const c = S.cohort;
+  const today = kstToday();
+  const [ws] = weekRange(c, mission.week);
+  const locked = mission.kind === 'upload' && ws > today && !done;
+  const ro = opt.readonly || (c.status !== 'active' && !S.me.is_admin);
+  const sub = mission.kind === 'upload'
+    ? (done ? '' : locked ? `${md(ws)}부터 체크할 수 있어요` : '올리고 단톡방 인증 후 체크')
+    : (mission.detail ? esc(mission.detail) : '');
+  return `<li class="check ${done ? 'done' : ''} ${locked ? 'locked' : ''} ${ro ? 'readonly' : ''}" data-mission="${mission.id}" ${locked || ro ? '' : 'role="button" tabindex="0"'}>
+    <span class="box">${CHECK_SVG}</span>
+    <span class="txt"><b>${esc(mission.title)}</b>${sub ? `<small>${sub}</small>` : ''}</span>
+    ${done && k.done_date ? `<span class="when">${mission.kind === 'upload' ? md(k.done_date) + ' 업로드' : md(k.done_date) + ' 완료'}</span>` : ''}
+  </li>`;
+}
+function bindChecks(root, pid, after) {
+  $$('.check[role=button]', root).forEach((el) => {
+    const go = () => onCheckTap(el, pid, after);
+    el.onclick = go;
+    el.onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); go(); } };
+  });
+}
+async function onCheckTap(el, pid, after) {
+  const m = S.data.missions.find((x) => x.id === el.dataset.mission);
+  const k = S.data.check[pid] && S.data.check[pid][m.id];
+  const done = !!(k && k.done);
+  const c = S.cohort;
+  const today = kstToday();
+  if (m.kind === 'upload') {
+    const [ws, we] = weekRange(c, m.week);
+    const max = S.me.is_admin ? we : (we < today ? we : today);
+    const def = done ? k.done_date : (today >= ws && today <= we ? today : max);
+    const sh = openSheet(`
+      <h3>WEEK ${m.week} · ${esc(m.title)}</h3>
+      <p class="small muted" style="margin:0">${md(ws)}~${md(we)} 사이에 올린 게시물이면 돼요. 요일은 상관없어요.</p>
+      <label class="f"><span>인스타에 업로드한 날짜</span><input type="date" id="upDate" value="${def}" min="${ws}" max="${max}"></label>
+      ${done ? '' : '<p class="notecard" style="margin-top:12px">💌 카카오톡 단톡방에 게시물 링크 인증도 잊지 마세요!</p>'}
+      <div class="err" id="upErr"></div>
+      <div class="actions">${done
+        ? '<button class="btn danger" data-a="un">체크 해제</button><button class="btn" data-a="save">날짜 저장</button>'
+        : '<button class="btn ghost" data-a="cancel">취소</button><button class="btn" data-a="save">완료 체크</button>'}</div>`);
+    const bind = (a, fn) => { const b = sh.querySelector(`[data-a=${a}]`); if (b) b.onclick = fn; };
+    bind('cancel', closeSheet);
+    bind('save', async () => {
+      const d = $('#upDate').value;
+      if (!d) { $('#upErr').textContent = '날짜를 골라 주세요.'; return; }
+      await doCheck(m, pid, true, d, el, after, $('#upErr'));
+    });
+    bind('un', async () => { await doCheck(m, pid, false, null, el, after, $('#upErr')); });
+  } else {
+    if (!done) return doCheck(m, pid, true, null, el, after);
+    const sh = openSheet(`<h3>${esc(m.title)}</h3><p class="muted small">${md(k.done_date)}에 완료 체크했어요. 체크를 해제할까요?</p>
+      <div class="err" id="upErr"></div>
+      <div class="actions"><button class="btn ghost" data-a="cancel">그대로 두기</button><button class="btn danger" data-a="un">체크 해제</button></div>`);
+    sh.querySelector('[data-a=cancel]').onclick = closeSheet;
+    sh.querySelector('[data-a=un]').onclick = () => doCheck(m, pid, false, null, el, after, $('#upErr'));
+  }
+}
+async function doCheck(m, pid, done, date, el, after, errEl) {
+  const before = progressOf(pid);
+  try {
+    const r = await rpc('set_check', { p_mission: m.id, p_participant: pid, p_done: done, p_date: date, p_device: DEVICE });
+    const D = S.data;
+    const cur = (D.check[pid] ||= {})[m.id] || { participant_id: pid, mission_id: m.id };
+    cur.done = done; cur.done_date = done ? (r.done_date || date) : null; cur.updated_at = new Date().toISOString();
+    D.check[pid][m.id] = cur;
+    if (!D.checks.includes(cur)) D.checks.push(cur);
+    closeSheet();
+    if (after) after(m.id);
+    if (done) {
+      const newEl = $(`.check[data-mission="${m.id}"]`);
+      if (newEl) { newEl.classList.add('pop'); sparkle(newEl.querySelector('.box')); }
+      celebrate(m, pid, before);
+    } else toast('체크를 해제했어요');
+  } catch (e) {
+    if (errEl) errEl.textContent = errMsg(e); else toast(errMsg(e), { err: true });
+  }
+}
+function celebrate(m, pid, before) {
+  const p = progressOf(pid);
+  const r = rule(S.cohort);
+  const wk = p.weeks[m.week - 1];
+  if (m.kind === 'upload' && p.up >= r.uploads && before.up < r.uploads) {
+    toast(`업로드 ${r.uploads}개 모두 완료! 완주 후보가 됐어요 🎉`, { img: 'liming_award', ms: 4200 });
+  } else if (m.kind === 'upload' && wk.up === wk.upTotal && before.weeks[m.week - 1].up < wk.upTotal) {
+    toast(`WEEK ${m.week} 업로드 미션 완료! 수고했어요 💗`, { img: 'liming_upload', ms: 3600 });
+  } else if (m.kind === 'letter' && wk.lt === wk.ltTotal && wk.ltTotal > 0) {
+    toast(`이번 주 레터 미션 모두 완료! ✨`, { img: 'liming_letter', ms: 3400 });
+  } else {
+    toast(m.kind === 'upload' ? '업로드 체크 완료! 💗' : '레터 미션 완료! ✨');
+  }
+}
+
+function renderHome(me) {
+  const c = S.cohort;
+  const cw = currentWeek(c);
+  if (S.viewWeek == null) S.viewWeek = clampWeek(c, cw || 1);
+  const w = S.viewWeek;
+  const pid = me.id;
+  const p = progressOf(pid);
+  const wk = p.weeks[w - 1];
+  const [ws, we] = weekRange(c, w);
+  const ups = visibleMissions('upload', w);
+  const lets = visibleMissions('letter', w);
+  const r = rule(c);
+  const wLabel = cw === 0 ? `시작까지 D-${daysBetween(kstToday(), c.start_date)}` : w === cw ? '이번 주' : w < cw ? '지난 주차' : '다음 주차';
+  const groups = groupByLetter(lets);
+  let goal;
+  if (me.completed_confirmed_at) goal = ['liming_award', '완주 확정! 정말 수고했어요 🎉', '피드백권 안내는 운영자가 따로 드릴게요.'];
+  else if (p.candidate) goal = ['liming_award', '완주 후보 달성! 🎉', '단톡방 인증을 운영자가 확인하면 완주가 확정돼요.'];
+  else goal = ['liming_upload', `완주까지 업로드 ${Math.max(0, r.uploads - p.up)}개 남았어요`, '요일 상관없이 한 주에 2개씩이면 충분해요.'];
+  const ro = c.status !== 'active';
+
+  $('#app').innerHTML = `
+  ${ro ? '<div class="notecard" style="margin-bottom:12px">📌 운영이 끝나 읽기 전용이에요. 기록은 그대로 남아 있어요.</div>' : ''}
+  ${noticesHtml()}
+  <div class="hello"><img src="${IMG('liming_basic')}" alt=""><div><h1>안녕하세요, 리메이트 ${esc(me.nickname)}님! 💗</h1><p>${esc(c.name)} · ${md(c.start_date)}~${md(cohortEnd(c))} · <a href="#/who" class="small" style="color:var(--mute)">내가 아니에요</a></p></div></div>
+
+  <div class="card">
+    <div class="weekbar">
+      <button class="navbtn" id="wPrev" ${w <= 1 ? 'disabled' : ''} aria-label="이전 주">‹</button>
+      <div class="wk"><b>WEEK ${w}</b><span>${mdw(ws)} ~ ${mdw(we)} · ${wLabel}</span></div>
+      <button class="navbtn" id="wNext" ${w >= c.weeks ? 'disabled' : ''} aria-label="다음 주">›</button>
+    </div>
+    <div class="stat"><div class="lbl"><span>기본 업로드</span><span class="n">${wk.up}/${wk.upTotal}개</span></div><div class="bar"><i style="--w:${pct(wk.up, wk.upTotal)}%"></i></div></div>
+    <div class="stat"><div class="lbl"><span>레터 미션</span><span class="n">${wk.ltTotal ? `${wk.lt}/${wk.ltTotal}개` : '아직 없음'}</span></div><div class="bar brown"><i style="--w:${pct(wk.lt, wk.ltTotal)}%"></i></div></div>
+  </div>
+
+  <div class="sec-title"><h2>📸 기본 업로드 미션</h2><span class="sub">이번 주 아무 요일에나 ${c.uploads_per_week}개</span></div>
+  <div class="card"><ul class="checklist" id="upList">${ups.map((m) => checkItemHtml(m, pid)).join('')}</ul></div>
+
+  <div class="sec-title"><h2>💌 리메이트 레터 미션</h2><span class="sub">WEEK ${w}</span></div>
+  <div class="card" id="letList">${groups.length ? groups.map(({ letter, missions }) => `
+      <div class="lettergroup"><div class="lh"><b>${letterLabel(letter)}</b>${letter.url ? `<a class="linkbtn" href="${esc(letter.url)}" target="_blank" rel="noopener">레터 읽기 ↗</a>` : ''}</div>
+      <ul class="checklist">${missions.map((m) => checkItemHtml(m, pid)).join('')}</ul></div>`).join('')
+    : `<div class="empty"><img src="${IMG('liming_letter')}" alt="">${w > cw && cw > 0 ? '다음 주 레터가 발행되면 미션이 여기에 생겨요.' : '레터가 발행되면 미션이 여기에 생겨요.'}</div>`}
+  </div>
+
+  <div class="sec-title"><h2>🗓️ 전체 진행</h2><span class="sub">${c.weeks}주 누적</span></div>
+  <div class="card">
+    <div class="stat"><div class="lbl"><span>전체 업로드</span><span class="n">${p.up}/${r.uploads}개</span></div><div class="bar"><i style="--w:${pct(p.up, r.uploads)}%"></i></div></div>
+    <div class="stat"><div class="lbl"><span>레터 미션 (발행된 것 기준)</span><span class="n">${p.lt}/${p.ltTotal}개 · ${pct(p.lt, p.ltTotal)}%</span></div><div class="bar brown"><i style="--w:${pct(p.lt, p.ltTotal)}%"></i></div></div>
+    <hr class="soft">
+    <div class="goal"><img src="${IMG(goal[0])}" alt=""><div><b>${goal[1]}</b><p class="small muted" style="margin:2px 0 0">${goal[2]}</p></div></div>
+  </div>
+  <p class="tiny muted center" style="margin-top:16px">체크는 스스로 하는 기록이에요. 인증은 단톡방에서 해 주세요.</p>`;
+  requestAnimationFrame(() => $$('.bar > i').forEach((i) => (i.style.width = i.style.getPropertyValue('--w'))));
+  bindNotices();
+  $('#wPrev').onclick = () => { S.viewWeek = Math.max(1, w - 1); renderHome(me); };
+  $('#wNext').onclick = () => { S.viewWeek = Math.min(c.weeks, w + 1); renderHome(me); };
+  if (!ro) bindChecks($('#app'), pid, () => renderHome(me));
+}
+function daysBetween(a, b) {
+  const p = (s) => { const [y, m, d] = s.split('-').map(Number); return Date.UTC(y, m - 1, d); };
+  return Math.round((p(b) - p(a)) / 86400000);
+}
+function letterLabel(l) { return `${l.number ? `레터 ${String(l.number).padStart(2, '0')} · ` : ''}${esc(l.title)}${l.published_on ? ` <span class="tiny muted">${md(l.published_on)}</span>` : ''}`; }
+function groupByLetter(missions) {
+  const out = [];
+  for (const m of missions) {
+    let g = out.find((x) => x.letter.id === m.letter_id);
+    if (!g) { g = { letter: S.data.letterById[m.letter_id], missions: [] }; out.push(g); }
+    g.missions.push(m);
+  }
+  return out;
+}
+
+/* ---------------- 전체 현황판 ---------------- */
+function cellCls(a, b) { return b === 0 ? 'cx' : a === 0 ? 'c0' : a >= b ? 'cf' : 'cp'; }
+function renderBoard() {
+  const c = S.cohort;
+  const me = myParticipant();
+  let people = approvedParticipants().filter((p) => p.nickname);
+  const prog = Object.fromEntries(people.map((p) => [p.id, progressOf(p.id)]));
+  const letters = publicLetters();
+  const lms = visibleMissions('letter');
+  if (S.boardSort === 'name') people.sort((a, b) => a.nickname.localeCompare(b.nickname, 'ko'));
+  else if (S.boardTab === 'upload') people.sort((a, b) => prog[b.id].up - prog[a.id].up || a.nickname.localeCompare(b.nickname, 'ko'));
+  else people.sort((a, b) => prog[b.id].lt - prog[a.id].lt || a.nickname.localeCompare(b.nickname, 'ko'));
+  const r = rule(c);
+  const cw = currentWeek(c);
+  let table;
+  if (S.boardTab === 'upload') {
+    table = `<table class="board"><thead><tr><th class="nick">닉네임</th>${Array.from({ length: c.weeks }, (_, i) => `<th>${i + 1}주차${i + 1 === cw ? ' ·now' : ''}<br><span style="font-weight:600">${md(weekRange(c, i + 1)[0])}~</span></th>`).join('')}<th>전체</th></tr></thead><tbody>
+      ${people.map((p) => { const g = prog[p.id]; return `<tr class="${me && me.id === p.id ? 'me' : ''}"><td class="nick"><button data-p="${p.id}">${esc(p.nickname)}</button>${p.completed_confirmed_at ? ' 🏅' : ''}</td>
+        ${g.weeks.map((x) => `<td><span class="cell ${cellCls(x.up, x.upTotal)}">${x.up}/${x.upTotal}</span></td>`).join('')}
+        <td class="total">${g.up}/${r.uploads}</td></tr>`; }).join('')}
+      </tbody></table>`;
+  } else {
+    table = letters.length ? `<table class="board"><thead><tr><th class="nick">닉네임</th>${letters.map((l, i) => `<th title="${esc(l.title)}">${l.number ? 'L' + String(l.number).padStart(2, '0') : 'L' + (i + 1)}<br><span style="font-weight:600">${l.week}주차</span></th>`).join('')}<th>전체</th></tr></thead><tbody>
+      ${people.map((p) => { const g = prog[p.id]; return `<tr class="${me && me.id === p.id ? 'me' : ''}"><td class="nick"><button data-p="${p.id}">${esc(p.nickname)}</button></td>
+        ${letters.map((l) => { const ms = lms.filter((m) => m.letter_id === l.id); const d = doneCount(p.id, ms); return `<td><span class="cell ${cellCls(d, ms.length)}">${ms.length ? `${d}/${ms.length}` : '–'}</span></td>`; }).join('')}
+        <td class="total">${g.lt}/${g.ltTotal} <span class="tiny muted">${pct(g.lt, g.ltTotal)}%</span></td></tr>`; }).join('')}
+      </tbody></table>` : '';
+  }
+  $('#app').innerHTML = `
+  <div class="sec-title" style="margin-top:6px"><h2>👀 전체 리메이트 현황</h2><span class="sub">${people.length}명 참여 중</span></div>
+  <div class="tabs"><button data-tab="upload" class="${S.boardTab === 'upload' ? 'on' : ''}">기본 업로드</button><button data-tab="letter" class="${S.boardTab === 'letter' ? 'on' : ''}">레터 미션</button></div>
+  <div class="row between" style="margin-bottom:8px"><span class="small muted">닉네임을 누르면 주차별 현황을 볼 수 있어요.</span>
+    <select id="sortSel" style="width:auto;min-height:36px;padding:4px 10px;font-size:14px"><option value="name" ${S.boardSort === 'name' ? 'selected' : ''}>가나다순</option><option value="done" ${S.boardSort === 'done' ? 'selected' : ''}>많이 한 순</option></select></div>
+  ${people.length ? (table ? `<div class="tablewrap">${table}</div>` : `<div class="empty"><img src="${IMG('liming_letter')}" alt="">아직 발행된 레터가 없어요.</div>`)
+    : '<div class="empty">아직 닉네임을 정한 참가자가 없어요.</div>'}
+  <div class="legend"><span><span class="cell cf">2/2</span> 달성</span><span><span class="cell cp">1/2</span> 진행 중</span><span><span class="cell c0">0/2</span> 아직</span>${S.boardTab === 'upload' ? '<span>🏅 완주 확정</span>' : ''}</div>
+  <p class="tiny muted" style="margin-top:12px">참가자가 직접 체크한 기록이에요. 다른 리메이트의 기록은 볼 수만 있어요.</p>`;
+  $$('[data-tab]').forEach((b) => (b.onclick = () => { S.boardTab = b.dataset.tab; renderBoard(); }));
+  $('#sortSel').onchange = (e) => { S.boardSort = e.target.value; renderBoard(); };
+  $$('[data-p]').forEach((b) => (b.onclick = () => openPersonSheet(b.dataset.p)));
+}
+function openPersonSheet(pid, opt = {}) {
+  const c = S.cohort;
+  const p = S.data.participants.find((x) => x.id === pid);
+  const g = progressOf(pid);
+  const editable = !!opt.adminEdit;
+  const r = rule(c);
+  let html = `<div class="row between"><h3>${esc(p.nickname || '(닉네임 설정 전)')}</h3><span class="chip">${g.up}/${r.uploads} 업로드</span></div>
+    <p class="small muted" style="margin:0 0 6px">레터 미션 ${g.lt}/${g.ltTotal} · ${pct(g.lt, g.ltTotal)}%${editable ? ' · 관리자 수정 모드(수정 기록이 남아요)' : ''}</p>`;
+  for (let w = 1; w <= c.weeks; w++) {
+    const [ws, we] = weekRange(c, w);
+    const ms = visibleMissions(null, w);
+    html += `<div class="mrow"><div class="row between"><b>WEEK ${w}</b><span class="tiny muted">${md(ws)}~${md(we)}</span></div>
+      <ul class="checklist">${ms.length ? ms.map((m) => checkItemHtml(m, pid, { readonly: !editable })).join('') : ''}</ul></div>`;
+  }
+  html += `<div class="actions"><button class="btn ghost" onclick="closeSheet()">닫기</button></div>`;
+  const sh = openSheet(html, { wide: true });
+  if (!editable) {
+    // 남의 기록: 날짜는 숨기고 상태만
+    $$('.when', sh).forEach((x) => x.remove());
+    $$('.check small', sh).forEach((x) => { if (/체크|인증/.test(x.textContent)) x.remove(); });
+  } else {
+    bindChecks(sh, pid, () => { closeSheet(); openPersonSheet(pid, opt); if (opt.after) opt.after(); });
+  }
+}
+
+/* ---------------- 레터 보관함 ---------------- */
+function renderLetters() {
+  const c = S.cohort;
+  const me = myParticipant();
+  const pid = me ? me.id : null;
+  const letters = publicLetters();
+  let html = `<div class="hello"><img src="${IMG('liming_letter')}" alt=""><div><h1>리메이트 레터 보관함</h1><p>주차별로 모아 봤어요. 레터를 읽고 미션을 체크해 주세요.</p></div></div>`;
+  if (!letters.length) html += `<div class="empty">아직 발행된 레터가 없어요.</div>`;
+  for (let w = 1; w <= c.weeks; w++) {
+    const ls = letters.filter((l) => l.week === w);
+    if (!ls.length) continue;
+    const [ws, we] = weekRange(c, w);
+    html += `<div class="weekhead">WEEK ${w} <span class="small" style="font-family:Pretendard Variable,sans-serif;color:var(--brown)">${md(ws)}~${md(we)}</span></div>`;
+    for (const l of ls) {
+      const ms = visibleMissions('letter').filter((m) => m.letter_id === l.id);
+      const d = pid ? doneCount(pid, ms) : 0;
+      html += `<div class="card lettercard"><div class="top"><div class="grow">
+          <span class="tiny muted">${l.number ? `RE:MATE LETTER #${String(l.number).padStart(2, '0')} · ` : ''}${l.published_on ? mdw(l.published_on) : ''}</span>
+          <h3>${esc(l.title)}</h3></div>
+          ${pid && ms.length ? `<span class="chip ${d === ms.length ? 'ok' : ''}">${d === ms.length ? '완료' : `${d}/${ms.length}`}</span>` : ''}</div>
+        ${l.summary ? `<p class="sum">${esc(l.summary)}</p>` : ''}
+        ${ms.length ? `<ul class="checklist" style="margin-top:8px">${ms.map((m) => pid ? checkItemHtml(m, pid) : `<li class="check readonly"><span class="txt"><b>· ${esc(m.title)}</b>${m.detail ? `<small>${esc(m.detail)}</small>` : ''}</span></li>`).join('')}</ul>` : ''}
+        ${l.url ? `<a class="btn soft sm" style="margin-top:10px" href="${esc(l.url)}" target="_blank" rel="noopener">레터 읽기 ↗</a>` : ''}
+      </div>`;
+    }
+  }
+  $('#app').innerHTML = html;
+  if (pid && c.status === 'active') bindChecks($('#app'), pid, () => renderLetters());
+}
+
+/* ---------------- 내 기록 ---------------- */
+async function renderMe(me) {
+  const c = S.cohort;
+  const p = progressOf(me.id);
+  const r = rule(c);
+  $('#app').innerHTML = `
+  <div class="hello"><img src="${IMG('liming_hands')}" alt=""><div><h1>${esc(me.nickname)}님의 기록</h1><p>${esc(c.name)}</p></div></div>
+  <div class="card">
+    <div class="stat"><div class="lbl"><span>전체 업로드</span><span class="n">${p.up}/${r.uploads}</span></div><div class="bar"><i style="width:${pct(p.up, r.uploads)}%"></i></div></div>
+    <div class="stat"><div class="lbl"><span>레터 미션</span><span class="n">${p.lt}/${p.ltTotal}</span></div><div class="bar brown"><i style="width:${pct(p.lt, p.ltTotal)}%"></i></div></div>
+  </div>
+  <div class="sec-title"><h2>🗂️ 체크 기록</h2><span class="sub">언제 무엇을 체크했는지</span></div>
+  <div class="card" id="myLogs"><div class="muted small">불러오는 중…</div></div>
+  <div class="center" style="margin-top:24px"><a class="btn ghost" href="#/who">다른 닉네임으로 바꾸기</a></div>
+  <p class="tiny muted center">다른 기기에서는 참여 링크를 열고 닉네임만 고르면 기록이 그대로 보여요.</p>`;
+  const logs = await selectAll('check_logs', (q) => q.eq('participant_id', me.id).order('created_at', { ascending: false }));
+  $('#myLogs').innerHTML = logs.length ? logs.map((l) => logLine(l)).join('') : '<div class="muted small">아직 체크한 기록이 없어요.</div>';
+}
+function logLine(l, showWho) {
+  const act = { check: '완료 체크', uncheck: '체크 해제', date_change: '날짜 변경' }[l.action];
+  const extra = l.action === 'date_change' ? ` (${md(l.prev_done_date)} → ${md(l.done_date)})` : l.action === 'check' && l.mission_kind === 'upload' ? ` (업로드 ${md(l.done_date)})` : '';
+  return `<div class="logline"><span class="t">${dt(l.created_at)}</span><span class="grow">${showWho ? `<b>${esc(showWho)}</b> · ` : ''}WEEK ${l.week} · ${esc(l.mission_title)} — <b>${act}</b>${extra}${l.by_admin ? ' <span class="chip brown">운영자 수정</span>' : ''}${showWho && l.device && !l.by_admin ? ` <span class="tiny muted">기기 ${esc(l.device.slice(0, 4))}</span>` : ''}</span></div>`;
+}
+
+/* =====================================================================
+ * 관리자
+ * ===================================================================== */
+async function loadAdmin() {
+  const c = S.cohort;
+  const pids = S.data.participants.map((p) => p.id);
+  const [pa, notes, secret] = await Promise.all([
+    pids.length ? selectAll('participant_admin', (q) => q.in('participant_id', pids)) : [],
+    pids.length ? selectAll('admin_notes', (q) => q.in('participant_id', pids).order('created_at', { ascending: false })) : [],
+    sb.from('cohort_secrets').select('*').eq('cohort_id', c.id).maybeSingle().then((r) => r.data),
+  ]);
+  S.admin = { pa: Object.fromEntries(pa.map((x) => [x.participant_id, x])), notes, secret, cohortId: c.id };
+}
+async function reloadAll() { S.data = null; S.admin = null; await loadCohorts(); await loadCohortData(); }
+function pname(p) { return p.nickname; }
+function roomLink() { return S.admin && S.admin.secret ? `${SITE_URL}#/?k=${S.admin.secret.room_key}` : ''; }
+function roomMsg() {
+  return `[${S.cohort.name}] 미션 현황판 💗\n${roomLink()}\n\n1) 링크를 열고 내 닉네임을 골라 주세요 (처음 한 번만)\n2) 인스타 업로드 → 단톡방 링크 인증 → 현황판에서 체크!\n※ 다른 분 이름으로 체크하지 않게 조심해 주세요.`;
+}
+const ADMIN_TABS = [['stats', '현황·통계'], ['people', '참가자'], ['letters', '레터·미션'], ['notices', '공지'], ['awards', '완주·시상'], ['logs', '체크 기록'], ['settings', '기수 설정']];
+
+async function renderAdmin(tab) {
+  if (!S.data) await loadCohortData();
+  if (!S.admin || S.admin.cohortId !== S.cohort.id) await loadAdmin();
+  const c = S.cohort;
+  $('#app').innerHTML = `
+    <div class="row between" style="margin:4px 0 6px"><h1 class="h-cute" style="font-size:22px">🛠️ 관리자</h1>
+      <span class="row"><span class="chip ${c.status === 'active' ? 'ok' : 'gray'}">${{ active: '운영 중', readonly: '읽기 전용', draft: '준비(비공개)' }[c.status]}</span>
+      ${S.cohorts.length > 1 ? `<select id="cohortSel" style="width:auto;min-height:36px;padding:4px 10px;font-size:14px">${S.cohorts.map((x) => `<option value="${x.id}" ${x.id === c.id ? 'selected' : ''}>${esc(x.name)}${x.is_current ? ' (현재)' : ''}</option>`).join('')}</select>` : `<span class="small muted">${esc(c.name)}</span>`}</span></div>
+    <nav class="admintabs">${ADMIN_TABS.map(([k, l]) => `<a href="#/admin/${k}" class="${tab === k ? 'on' : ''}">${l}</a>`).join('')}</nav>
+    <div id="adminBody"></div>`;
+  if ($('#cohortSel')) $('#cohortSel').onchange = async (e) => { S.cohort = S.cohorts.find((x) => x.id === e.target.value); S.data = null; S.admin = null; S.viewWeek = null; render(); };
+  const body = $('#adminBody');
+  const fn = { stats: adminStats, people: adminPeople, letters: adminLetters, notices: adminNotices, awards: adminAwards, logs: adminLogs, settings: adminSettings }[tab] || adminStats;
+  await fn(body);
+}
+
+/* ---- 현황·통계 ---- */
+function adminStats(body) {
+  const c = S.cohort;
+  const ps = approvedParticipants();
+  const cw = currentWeek(c);
+  const w = clampWeek(c, cw || 1);
+  const r = rule(c);
+  const prog = Object.fromEntries(ps.map((p) => [p.id, progressOf(p.id)]));
+  const wkUp = visibleMissions('upload', w);
+  const wkLt = visibleMissions('letter', w);
+  const achieved = ps.filter((p) => prog[p.id].weeks[w - 1].up >= wkUp.length && wkUp.length).length;
+  const possible = ps.length * (wkUp.length + wkLt.length);
+  const doneW = ps.reduce((n, p) => n + prog[p.id].weeks[w - 1].up + prog[p.id].weeks[w - 1].lt, 0);
+  const totalUp = ps.reduce((n, p) => n + prog[p.id].up, 0);
+  const cands = ps.filter((p) => prog[p.id].candidate);
+  const confirmed = ps.filter((p) => p.completed_confirmed_at);
+  const ended = cw === 0 ? 0 : Math.min(cw - 1, c.weeks); // 끝난 주차 수
+  const missed = ps.map((p) => ({ p, weeks: prog[p.id].weeks.slice(0, ended).filter((x) => x.up < x.upTotal).map((x) => x.w) })).filter((x) => x.weeks.length);
+  const letters = publicLetters();
+  const lms = visibleMissions('letter');
+
+  body.innerHTML = `
+  <div class="kpis">
+    <div class="kpi"><div class="k">참가자</div><div class="v">${ps.length}<small>명</small></div></div>
+    <div class="kpi"><div class="k">WEEK ${w} 업로드 달성</div><div class="v">${achieved}<small>/${ps.length}명</small></div></div>
+    <div class="kpi"><div class="k">WEEK ${w} 전체 미션 달성률</div><div class="v">${pct(doneW, possible)}<small>%</small></div></div>
+    <div class="kpi"><div class="k">${c.weeks}주 누적 업로드</div><div class="v">${totalUp}<small>개</small></div></div>
+    <div class="kpi"><div class="k">완주 후보</div><div class="v">${cands.length}<small>명</small></div></div>
+    <div class="kpi"><div class="k">완주 확정</div><div class="v">${confirmed.length}<small>명</small></div></div>
+    <div class="kpi"><div class="k">발행 레터 / 미션</div><div class="v">${letters.length}<small>통 · ${lms.length}개</small></div></div>
+    <div class="kpi"><div class="k">한 주 이상 놓친 사람</div><div class="v">${missed.length}<small>명</small></div></div>
+  </div>
+  <p class="tiny muted" style="margin:8px 2px 0">모든 숫자는 참가자가 직접 체크한 기록 기준이에요. 실제 업로드 여부는 단톡방 인증으로 확인해 주세요. ${cw === 0 ? '(아직 시작 전이라 1주차 기준으로 보여요)' : cw > c.weeks ? '(운영 기간이 끝났어요)' : `(오늘은 WEEK ${cw})`}</p>
+
+  <div class="sec-title"><h2>주차별 업로드 달성</h2><span class="sub">주 ${c.uploads_per_week}개 다 한 사람 / 평균</span></div>
+  <div class="card">${Array.from({ length: c.weeks }, (_, i) => { const n = ps.filter((p) => prog[p.id].weeks[i].up >= c.uploads_per_week).length; return `<div class="ratebar" style="margin:6px 0"><span style="min-width:56px" class="small"><b>WEEK ${i + 1}</b></span><div class="bar thin"><i style="width:${pct(n, ps.length)}%"></i></div><b class="small">${n}명</b></div>`; }).join('')}</div>
+
+  <div class="sec-title"><h2>레터별 미션 참여율</h2><span class="sub">레터 안 미션을 모두 한 사람 기준</span></div>
+  <div class="card">${letters.length ? letters.map((l) => {
+    const ms = lms.filter((m) => m.letter_id === l.id);
+    const all = ps.filter((p) => ms.length && doneCount(p.id, ms) === ms.length).length;
+    const any = ps.filter((p) => doneCount(p.id, ms) > 0).length;
+    return `<div style="margin:10px 0"><div class="row between small"><span><b>${l.number ? 'L' + String(l.number).padStart(2, '0') + ' ' : ''}${esc(l.title)}</b> <span class="muted">W${l.week} · 미션 ${ms.length}개</span></span><span class="muted">1개 이상 ${any}명</span></div>
+      <div class="ratebar"><div class="bar thin brown"><i style="width:${pct(all, ps.length)}%"></i></div><b class="small">${pct(all, ps.length)}%</b></div></div>`; }).join('') : '<div class="muted small">아직 발행한 레터가 없어요.</div>'}</div>
+
+  <div class="sec-title"><h2>${c.weeks}주 완주자 명단</h2><span class="sub">업로드 ${r.uploads}개${r.letters ? ` + 레터 미션 ${r.letters}개` : ''} 이상</span></div>
+  <div class="card">${cands.length ? cands.map((p) => `<span class="chip ${p.completed_confirmed_at ? 'ok' : ''}" style="margin:3px">${esc(pname(p))} ${p.completed_confirmed_at ? '확정' : '후보'}</span>`).join('') : '<div class="muted small">아직 없어요.</div>'}
+    <p class="tiny muted" style="margin:8px 0 0">완주 확정·피드백권·시상은 <a href="#/admin/awards">완주·시상</a> 탭에서 관리해요.</p></div>
+
+  <div class="sec-title"><h2>업로드를 놓친 주가 있는 참가자</h2><span class="sub">끝난 주차 기준</span></div>
+  <div class="card">${ended === 0 ? '<div class="muted small">아직 끝난 주차가 없어요.</div>' : missed.length ? missed.map((x) => `<div class="logline"><b class="grow">${esc(pname(x.p))}</b><span class="small muted">놓친 주: ${x.weeks.map((w2) => 'W' + w2).join(', ')}</span></div>`).join('') : '<div class="muted small">모두 잘 하고 있어요 💗</div>'}</div>
+
+  <div class="sec-title"><h2>내려받기</h2><span class="sub">엑셀에서 바로 열려요(CSV)</span></div>
+  <div class="row"><button class="btn" id="csv1">참가 현황 CSV</button><button class="btn ghost" id="csv2">체크 기록 CSV</button></div>`;
+  $('#csv1').onclick = exportStatusCsv;
+  $('#csv2').onclick = exportLogsCsv;
+}
+function csvDownload(name, rows) {
+  const s = rows.map((r) => r.map((v) => { v = v == null ? '' : String(v); return /[",\n]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v; }).join(',')).join('\r\n');
+  const blob = new Blob(['﻿' + s], { type: 'text/csv;charset=utf-8' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob); a.download = name; document.body.appendChild(a); a.click();
+  setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 500);
+}
+function exportStatusCsv() {
+  const c = S.cohort; const r = rule(c);
+  const ups = visibleMissions('upload'); const lms = visibleMissions('letter');
+  const head = ['닉네임', '관리용 이름', '상태'];
+  for (let w = 1; w <= c.weeks; w++) head.push(`${w}주차 업로드`);
+  head.push('업로드 합계', `완주 기준(${r.uploads})`, '레터 미션 완료', '레터 미션 전체', '레터 수행률(%)', '완주 후보', '완주 확정', '피드백권', '시상');
+  ups.forEach((m) => head.push(`W${m.week}-${m.slot} 업로드 날짜`));
+  lms.forEach((m) => head.push(`[레터] ${m.title}`));
+  const rows = [head];
+  const st = { approved: '참여 중', inactive: '비활성' };
+  const fb = { none: '미제공', given: '제공 완료', used: '사용 완료' };
+  const aw = { mvp: 'MVP', growth: '성장상' };
+  for (const p of S.data.participants) {
+    const g = progressOf(p.id); const a = S.admin.pa[p.id] || {};
+    const row = [p.nickname, a.label || '', st[p.status]];
+    g.weeks.forEach((x) => row.push(`${x.up}/${x.upTotal}`));
+    row.push(g.up, g.up >= r.uploads ? '달성' : '', g.lt, g.ltTotal, pct(g.lt, g.ltTotal), g.candidate ? 'Y' : '', p.completed_confirmed_at ? 'Y' : '', fb[a.feedback_status || 'none'], aw[a.award] || '');
+    ups.forEach((m) => { const k = S.data.check[p.id] && S.data.check[p.id][m.id]; row.push(k && k.done ? k.done_date : ''); });
+    lms.forEach((m) => row.push(isDone(p.id, m.id) ? 'O' : ''));
+    rows.push(row);
+  }
+  csvDownload(`${c.slug}_참가현황_${kstToday()}.csv`, rows);
+}
+async function exportLogsCsv() {
+  const pids = S.data.participants.map((p) => p.id);
+  const logs = pids.length ? await selectAll('check_logs', (q) => q.in('participant_id', pids).order('created_at')) : [];
+  const nm = Object.fromEntries(S.data.participants.map((p) => [p.id, pname(p)]));
+  const act = { check: '완료 체크', uncheck: '체크 해제', date_change: '날짜 변경' };
+  const rows = [['시각(KST)', '닉네임', '주차', '종류', '미션', '동작', '날짜', '이전 날짜', '운영자 수정', '기기']];
+  for (const l of logs) rows.push([new Date(l.created_at).toLocaleString('ko-KR', { timeZone: 'Asia/Seoul' }), nm[l.participant_id], l.week, l.mission_kind === 'upload' ? '업로드' : '레터', l.mission_title, act[l.action], l.done_date, l.prev_done_date, l.by_admin ? 'Y' : '', l.device || '']);
+  csvDownload(`${S.cohort.slug}_체크기록_${kstToday()}.csv`, rows);
+}
+
+/* ---- 참가자 관리 ---- */
+function adminPeople(body) {
+  const c = S.cohort;
+  const ps = [...S.data.participants].sort((a, b) => (a.status === b.status ? 0 : a.status === 'approved' ? -1 : 1) || a.nickname.localeCompare(b.nickname, 'ko'));
+  const sec = S.admin.secret || {};
+  const r = rule(c);
+  body.innerHTML = `
+  <div class="card pink">
+    <div class="row between"><h2 style="font-size:17px">🔗 참여 링크</h2><span class="chip ${sec.self_join ? 'ok' : 'gray'}">${sec.self_join ? '직접 추가 가능' : '직접 추가 꺼짐'}</span></div>
+    <p class="small muted" style="margin:4px 0 8px">단톡방 공지에 이 링크 하나만 올리면 돼요. 링크를 연 사람은 닉네임을 골라(없으면 직접 추가해) 바로 체크할 수 있어요. 링크가 없는 사람은 소개 화면만 봐요.</p>
+    <input type="text" readonly value="${esc(roomLink())}" onclick="this.select()">
+    <div class="row" style="margin-top:10px">
+      <button class="btn sm" id="cpRoom">공지 메시지 복사</button>
+      <button class="btn ghost sm" id="joinToggle">${sec.self_join ? '직접 추가 끄기' : '직접 추가 켜기'}</button>
+      <button class="btn ghost sm" id="roomRegen">링크 새로 만들기</button></div>
+    <p class="tiny muted" style="margin:8px 0 0">직접 추가를 끄면 아래에서 등록한 닉네임만 고를 수 있어요. 링크가 단톡방 밖으로 퍼졌다면 “새로 만들기” — 예전 링크는 바로 막혀요.</p>
+  </div>
+
+  <div class="card">
+    <h2 style="font-size:17px">참가자 미리 등록</h2>
+    <p class="small muted" style="margin:4px 0 0">닉네임을 미리 넣어 두면 참가자는 고르기만 하면 돼요. 관리용 이름은 나만 보여요.</p>
+    <form id="addForm" class="row" style="margin-top:10px;align-items:flex-end">
+      <label class="f grow" style="margin:0"><span>닉네임 (모두에게 보여요)</span><input type="text" id="aNick" maxlength="15" required></label>
+      <label class="f grow" style="margin:0"><span>관리용 이름 (선택)</span><input type="text" id="aLabel" maxlength="60" placeholder="예: 김OO / @insta_id"></label>
+      <button class="btn" type="submit">등록</button>
+    </form>
+    <div class="err" id="addErr"></div>
+    <details style="margin-top:6px"><summary class="small" style="cursor:pointer;color:var(--brown)">여러 명 한꺼번에 등록</summary>
+      <textarea id="bulkIn" placeholder="한 줄에 한 명씩 닉네임 (관리용 이름을 같이 쓰려면  닉네임 | 관리용 이름)"></textarea>
+      <button class="btn soft sm" id="bulkBtn" style="margin-top:8px">한꺼번에 등록</button></details>
+  </div>
+
+  <div class="sec-title"><h2>참가자 ${ps.filter((p) => p.status === 'approved').length}명</h2><span class="sub">비활성 ${ps.filter((p) => p.status === 'inactive').length}</span></div>
+  <div class="plist">${ps.map((p) => {
+    const a = S.admin.pa[p.id] || {}; const g = progressOf(p.id);
+    return `<div class="pcard ${p.status === 'inactive' ? 'inactive' : ''}" data-id="${p.id}">
+      <div class="row between"><span class="name">${esc(p.nickname)}</span>
+        <span class="row">${p.joined_by === 'self' ? '<span class="chip brown">직접 추가</span>' : ''}<span class="chip ${p.status === 'approved' ? 'ok' : 'gray'}">${p.status === 'approved' ? '참여 중' : '비활성'}</span></span></div>
+      <div class="meta">${a.label ? esc(a.label) + ' · ' : ''}등록 ${dt(p.created_at)}</div>
+      <div class="meta">업로드 ${g.up}/${r.uploads} · 레터 ${g.lt}/${g.ltTotal}</div>
+      <div class="acts">
+        <button class="btn soft sm" data-a="detail">체크 현황·대신 수정</button>
+        <button class="btn ghost sm" data-a="edit">수정</button>
+      </div></div>`; }).join('') || '<div class="empty">아직 참가자가 없어요.</div>'}</div>`;
+
+  const addOne = async (nickname, label) => {
+    const { data, error } = await sb.from('participants').insert({ cohort_id: c.id, nickname: nickname.trim(), joined_by: 'admin' }).select('id').single();
+    if (error) throw error;
+    if (label) await updPA(data.id, { label: label.trim() });
+  };
+  $('#addForm').onsubmit = async (e) => {
+    e.preventDefault();
+    try { await addOne($('#aNick').value, $('#aLabel').value); await reloadAll(); await loadAdmin(); adminPeople(body); toast('등록했어요'); }
+    catch (err) { $('#addErr').textContent = errMsg(err); }
+  };
+  $('#bulkBtn').onclick = async (e) => {
+    e.preventDefault();
+    const lines = $('#bulkIn').value.split('\n').map((x) => x.trim()).filter(Boolean);
+    if (!lines.length) return;
+    let ok = 0;
+    for (const ln of lines) { const [n, ...l] = ln.split('|'); try { await addOne(n, l.join('|')); ok++; } catch (err) { toast(`${n.trim()}: ${errMsg(err)}`, { err: true }); } }
+    await reloadAll(); await loadAdmin(); adminPeople(body); toast(`${ok}명 등록했어요`);
+  };
+  $('#cpRoom').onclick = () => copyText(roomMsg(), '공지 메시지를 복사했어요. 단톡방에 붙여 넣어 주세요');
+  $('#joinToggle').onclick = async () => {
+    const { error } = await sb.from('cohort_secrets').update({ self_join: !sec.self_join }).eq('cohort_id', c.id);
+    if (error) return toast(errMsg(error), { err: true });
+    await loadAdmin(); adminPeople(body);
+  };
+  $('#roomRegen').onclick = async () => {
+    if (!(await confirmSheet('참여 링크를 새로 만들까요?', '예전 링크로는 더 이상 현황판이 열리지 않아요. 단톡방에 새 링크를 다시 공지해 주세요. 기록은 그대로예요.', '새로 만들기', true))) return;
+    await rpc('admin_rotate_room_key', { p_cohort: c.id }); await loadAdmin(); adminPeople(body); toast('새 링크를 만들었어요');
+  };
+  $$('.pcard').forEach((card) => {
+    const p = S.data.participants.find((x) => x.id === card.dataset.id);
+    card.querySelectorAll('[data-a]').forEach((b) => (b.onclick = () => {
+      if (b.dataset.a === 'detail') openPersonSheet(p.id, { adminEdit: true });
+      if (b.dataset.a === 'edit') editParticipant(p, () => adminPeople(body));
+    }));
+  });
+}
+async function updParticipant(id, patch) {
+  const { error } = await sb.from('participants').update(patch).eq('id', id);
+  if (error) { toast(errMsg(error), { err: true }); throw error; }
+  Object.assign(S.data.participants.find((x) => x.id === id), patch);
+}
+async function updPA(id, patch) {
+  const { error } = await sb.from('participant_admin').upsert({ participant_id: id, ...patch });
+  if (error) { toast(errMsg(error), { err: true }); throw error; }
+  if (S.admin) S.admin.pa[id] = { ...(S.admin.pa[id] || { participant_id: id }), ...patch };
+}
+function editParticipant(p, after) {
+  const a = S.admin.pa[p.id] || {};
+  const n = S.data.checks.filter((k) => k.participant_id === p.id && k.done).length;
+  const sh = openSheet(`<h3>참가자 수정</h3>
+    <label class="f"><span>닉네임 (다른 참가자에게 보여요)</span><input type="text" id="eNick" maxlength="15" value="${esc(p.nickname)}"></label>
+    <label class="f"><span>관리용 이름 (나만 보여요)</span><input type="text" id="eLabel" maxlength="60" value="${esc(a.label || '')}"></label>
+    <label class="f"><span>상태</span><select id="eStatus">
+      <option value="approved" ${p.status === 'approved' ? 'selected' : ''}>참여 중</option>
+      <option value="inactive" ${p.status === 'inactive' ? 'selected' : ''}>비활성 (현황판에서 숨김, 기록은 보존)</option></select></label>
+    <div class="err" id="eErr"></div>
+    <div class="actions"><button class="btn danger" data-a="del">삭제</button><button class="btn" data-a="save">저장</button></div>`);
+  sh.querySelector('[data-a=save]').onclick = async () => {
+    try {
+      const nick = $('#eNick').value.trim();
+      if (!nick) return ($('#eErr').textContent = ERR.invalid_nickname);
+      await updParticipant(p.id, { status: $('#eStatus').value, nickname: nick });
+      await updPA(p.id, { label: $('#eLabel').value.trim() || null });
+      closeSheet(); toast('저장했어요'); after();
+    } catch (err) { $('#eErr').textContent = errMsg(err); }
+  };
+  sh.querySelector('[data-a=del]').onclick = async () => {
+    closeSheet();
+    if (!(await confirmSheet(`${p.nickname}님을 삭제할까요?`, `체크 ${n}건과 기록이 함께 지워지고 되돌릴 수 없어요. 잘못 추가된 닉네임일 때만 쓰고, 그만둔 참가자는 “비활성”을 권해요.`, '삭제', true))) return;
+    const { error } = await sb.from('participants').delete().eq('id', p.id);
+    if (error) return toast(errMsg(error), { err: true });
+    await reloadAll(); await loadAdmin(); toast('삭제했어요'); after();
+  };
+}
+
+/* ---- 레터·미션 ---- */
+function adminLetters(body) {
+  const c = S.cohort;
+  const D = S.data;
+  const letters = [...D.letters].sort((a, b) => a.week - b.week || a.sort_order - b.sort_order);
+  let html = `<div class="row between"><p class="small muted" style="margin:0">레터를 발행할 때마다 등록하세요. <b>공개</b>로 두면 참가자 화면에 바로 나타나요.</p><button class="btn" id="newLetter">＋ 새 레터 등록</button></div>`;
+  for (let w = 1; w <= c.weeks; w++) {
+    const ls = letters.filter((l) => l.week === w);
+    const [ws, we] = weekRange(c, w);
+    html += `<div class="weekhead">WEEK ${w} <span class="small" style="font-family:Pretendard Variable,sans-serif;color:var(--brown)">${md(ws)}~${md(we)}</span></div>`;
+    if (!ls.length) { html += '<div class="empty">아직 레터가 없어요.</div>'; continue; }
+    ls.forEach((l, i) => {
+      const ms = D.missions.filter((m) => m.letter_id === l.id).sort((a, b) => a.sort_order - b.sort_order);
+      const ps = approvedParticipants();
+      html += `<div class="card lettercard" data-l="${l.id}"><div class="top"><div class="grow">
+        <span class="tiny muted">${l.number ? `#${String(l.number).padStart(2, '0')} · ` : ''}${l.published_on ? mdw(l.published_on) + ' 발행' : '날짜 없음'} · 순서 ${l.sort_order}</span>
+        <h3>${esc(l.title)}</h3></div><span class="chip ${l.is_public ? 'ok' : 'gray'}">${l.is_public ? '공개' : '비공개'}</span></div>
+        ${l.summary ? `<p class="sum">${esc(l.summary)}</p>` : ''}
+        <ul class="checklist" style="margin-top:6px">${ms.map((m) => `<li class="check readonly"><span class="txt"><b>${m.is_public ? '' : '🔒 '}${esc(m.title)}</b>${m.detail ? `<small>${esc(m.detail)}</small>` : ''}</span><span class="tiny muted">${ps.filter((p) => isDone(p.id, m.id)).length}/${ps.length}명</span></li>`).join('') || '<li class="small muted">미션 없음</li>'}</ul>
+        <div class="acts row" style="margin-top:8px">
+          <button class="btn soft sm" data-a="edit">수정</button>
+          <button class="btn ghost sm" data-a="toggle">${l.is_public ? '비공개로' : '공개하기'}</button>
+          <button class="btn ghost sm" data-a="up" ${i === 0 ? 'disabled' : ''}>▲</button>
+          <button class="btn ghost sm" data-a="down" ${i === ls.length - 1 ? 'disabled' : ''}>▼</button>
+          <button class="btn danger sm" data-a="del">삭제</button></div></div>`;
+    });
+  }
+  body.innerHTML = html;
+  $('#newLetter').onclick = () => letterForm(null, () => adminLetters(body));
+  $$('[data-l]', body).forEach((card) => {
+    const l = D.letters.find((x) => x.id === card.dataset.l);
+    card.querySelectorAll('[data-a]').forEach((b) => (b.onclick = async () => {
+      const a = b.dataset.a;
+      if (a === 'edit') return letterForm(l, () => adminLetters(body));
+      if (a === 'toggle') { await sbUpd('letters', l.id, { is_public: !l.is_public }); }
+      if (a === 'up' || a === 'down') {
+        const ls = letters.filter((x) => x.week === l.week);
+        const i = ls.indexOf(l); const j = a === 'up' ? i - 1 : i + 1;
+        const order = ls.map((x) => x.id); [order[i], order[j]] = [order[j], order[i]];
+        await Promise.all(order.map((id, k) => sbUpd('letters', id, { sort_order: (k + 1) * 10 })));
+      }
+      if (a === 'del') {
+        const ms = D.missions.filter((m) => m.letter_id === l.id);
+        const n = D.checks.filter((k) => ms.some((m) => m.id === k.mission_id) && k.done).length;
+        if (!(await confirmSheet('레터를 삭제할까요?', `미션 ${ms.length}개와 참가자 체크 ${n}건이 함께 지워져요. 숨기기만 하려면 “비공개로”를 쓰세요.`, '삭제', true))) return;
+        const { error } = await sb.from('letters').delete().eq('id', l.id); if (error) return toast(errMsg(error), { err: true });
+      }
+      await reloadAll(); adminLetters(body);
+    }));
+  });
+}
+async function sbUpd(table, id, patch) {
+  const { error } = await sb.from(table).update(patch).eq('id', id);
+  if (error) { toast(errMsg(error), { err: true }); throw error; }
+}
+function weekOfDate(c, d) { const w = currentWeek(c, d); return clampWeek(c, w || 1); }
+function letterForm(l, after) {
+  const c = S.cohort;
+  const D = S.data;
+  const today = kstToday();
+  const existing = l ? D.missions.filter((m) => m.letter_id === l.id).sort((a, b) => a.sort_order - b.sort_order) : [];
+  const nextNum = (Math.max(0, ...D.letters.map((x) => x.number || 0)) + 1);
+  let rows = existing.map((m) => ({ id: m.id, title: m.title, detail: m.detail || '', is_public: m.is_public }));
+  if (!rows.length) rows = [{ title: '', detail: '', is_public: true }];
+  const removed = [];
+  const pubDate = l ? l.published_on || '' : today;
+  const sh = openSheet(`<h3>${l ? '레터 수정' : '새 레터 등록'}</h3>
+    <div class="row"><label class="f" style="flex:2"><span>레터 제목</span><input type="text" id="lTitle" maxlength="120" value="${esc(l ? l.title : '')}" placeholder="예: 프로필 정리하기"></label>
+      <label class="f" style="flex:1;min-width:90px"><span>레터 번호</span><input type="number" id="lNum" min="1" value="${l ? l.number || '' : nextNum}"></label></div>
+    <div class="row"><label class="f grow"><span>발행 날짜</span><input type="date" id="lDate" value="${pubDate}"></label>
+      <label class="f grow"><span>주차</span><select id="lWeek">${Array.from({ length: c.weeks }, (_, i) => `<option value="${i + 1}">WEEK ${i + 1} (${md(weekRange(c, i + 1)[0])}~)</option>`).join('')}</select></label></div>
+    <label class="f"><span>짧은 설명</span><textarea id="lSum" maxlength="600" placeholder="레터 한 줄 소개">${esc(l ? l.summary || '' : '')}</textarea></label>
+    <label class="f"><span>관련 레터 링크 (선택)</span><input type="url" id="lUrl" value="${esc(l ? l.url || '' : '')}" placeholder="https://notion.so/..."></label>
+    <div class="row"><label class="f grow"><span>게시 순서 (작을수록 위)</span><input type="number" id="lOrder" value="${l ? l.sort_order : (D.letters.length + 1) * 10}"></label>
+      <label class="cbline grow" style="margin-top:34px"><input type="checkbox" id="lPub" ${!l || l.is_public ? 'checked' : ''}> 공개 (참가자에게 보이기)</label></div>
+    <hr class="soft"><div class="row between"><b>레터 미션</b><button class="btn soft sm" id="addM">＋ 미션 추가</button></div>
+    <div id="mRows"></div>
+    <div class="err" id="lErr"></div>
+    <div class="actions"><button class="btn ghost" data-a="x">취소</button><button class="btn" data-a="save">저장</button></div>`, { wide: true });
+  $('#lWeek').value = String(l ? l.week : weekOfDate(c, pubDate || today));
+  $('#lDate').onchange = (e) => { if (e.target.value) $('#lWeek').value = String(weekOfDate(c, e.target.value)); };
+  const drawRows = () => {
+    $('#mRows').innerHTML = rows.map((r, i) => `<div class="mrow" data-i="${i}">
+      <div class="row between"><b class="small">미션 ${i + 1}</b><span class="row">
+        <button class="btn ghost sm" data-m="up" ${i === 0 ? 'disabled' : ''}>▲</button><button class="btn ghost sm" data-m="down" ${i === rows.length - 1 ? 'disabled' : ''}>▼</button>
+        <button class="btn danger sm" data-m="del">삭제</button></span></div>
+      <label class="f"><span>미션 제목</span><input type="text" data-f="title" maxlength="120" value="${esc(r.title)}" placeholder="예: 레퍼런스 콘텐츠 5개 수집하기"></label>
+      <label class="f"><span>미션 상세 내용</span><textarea data-f="detail" maxlength="1000" style="min-height:64px">${esc(r.detail)}</textarea></label>
+      <label class="cbline"><input type="checkbox" data-f="is_public" ${r.is_public ? 'checked' : ''}> 공개</label></div>`).join('');
+    $$('#mRows .mrow').forEach((el) => {
+      const i = Number(el.dataset.i);
+      el.querySelectorAll('[data-f]').forEach((inp) => (inp.oninput = inp.onchange = () => { rows[i][inp.dataset.f] = inp.type === 'checkbox' ? inp.checked : inp.value; }));
+      el.querySelectorAll('[data-m]').forEach((b) => (b.onclick = async () => {
+        const a = b.dataset.m;
+        if (a === 'del') {
+          if (rows[i].id) {
+            const n = D.checks.filter((k) => k.mission_id === rows[i].id && k.done).length;
+            if (n && !confirm(`이 미션의 체크 ${n}건도 함께 지워져요. 삭제할까요?`)) return;
+            removed.push(rows[i].id);
+          }
+          rows.splice(i, 1);
+        } else { const j = a === 'up' ? i - 1 : i + 1; [rows[i], rows[j]] = [rows[j], rows[i]]; }
+        drawRows();
+      }));
+    });
+  };
+  drawRows();
+  $('#addM').onclick = () => { rows.push({ title: '', detail: '', is_public: true }); drawRows(); };
+  sh.querySelector('[data-a=x]').onclick = closeSheet;
+  sh.querySelector('[data-a=save]').onclick = async (ev) => {
+    const btn = ev.currentTarget;
+    const rec = {
+      cohort_id: c.id, title: $('#lTitle').value.trim(), number: $('#lNum').value ? Number($('#lNum').value) : null,
+      published_on: $('#lDate').value || null, week: Number($('#lWeek').value), summary: $('#lSum').value.trim() || null,
+      url: $('#lUrl').value.trim() || null, sort_order: Number($('#lOrder').value || 0), is_public: $('#lPub').checked,
+    };
+    if (!rec.title) return ($('#lErr').textContent = '레터 제목을 적어 주세요.');
+    if (rec.url && !/^https?:\/\//i.test(rec.url)) return ($('#lErr').textContent = '링크는 https:// 로 시작해야 해요.');
+    const ms = rows.filter((r) => r.title.trim());
+    btn.disabled = true;
+    try {
+      let lid = l && l.id;
+      if (lid) { const { error } = await sb.from('letters').update(rec).eq('id', lid); if (error) throw error; }
+      else { const { data, error } = await sb.from('letters').insert(rec).select('id').single(); if (error) throw error; lid = data.id; }
+      if (removed.length) { const { error } = await sb.from('missions').delete().in('id', removed); if (error) throw error; }
+      for (let i = 0; i < ms.length; i++) {
+        const m = { title: ms[i].title.trim(), detail: (ms[i].detail || '').trim() || null, is_public: !!ms[i].is_public, sort_order: (i + 1) * 10 };
+        if (ms[i].id) { const { error } = await sb.from('missions').update(m).eq('id', ms[i].id); if (error) throw error; }
+        else { const { error } = await sb.from('missions').insert({ ...m, cohort_id: c.id, kind: 'letter', week: rec.week, letter_id: lid }); if (error) throw error; }
+      }
+      closeSheet(); toast(l ? '레터를 수정했어요' : '레터를 등록했어요. 참가자 화면에 바로 보여요 💌');
+      await reloadAll(); after();
+    } catch (err) { $('#lErr').textContent = errMsg(err); btn.disabled = false; }
+  };
+}
+
+/* ---- 공지 ---- */
+function adminNotices(body) {
+  const ns = S.data.notices;
+  body.innerHTML = `<div class="row between"><p class="small muted" style="margin:0">공지는 참가자 홈 맨 위에 최근 3개까지 보여요. 고정한 공지가 먼저 나와요.</p><button class="btn" id="newN">＋ 공지 등록</button></div>
+    <div style="margin-top:12px">${ns.map((n) => `<div class="card" data-n="${n.id}"><div class="row between"><span class="row"><span class="chip ${n.pinned ? '' : 'brown'}">${esc(n.tag)}</span>${n.pinned ? '<span class="chip">📌 고정</span>' : ''}${n.is_public ? '' : '<span class="chip gray">비공개</span>'}</span><span class="tiny muted">${dt(n.created_at)}</span></div>
+      <h3 style="font-size:16px;margin-top:8px">${esc(n.title)}</h3>${n.body ? `<p class="small" style="white-space:pre-wrap;margin:6px 0 0">${esc(n.body)}</p>` : ''}
+      <div class="row" style="margin-top:10px"><button class="btn soft sm" data-a="edit">수정</button><button class="btn danger sm" data-a="del">삭제</button></div></div>`).join('') || '<div class="empty">아직 공지가 없어요.</div>'}</div>`;
+  $('#newN').onclick = () => noticeForm(null, () => adminNotices(body));
+  $$('[data-n]', body).forEach((card) => {
+    const n = ns.find((x) => x.id === card.dataset.n);
+    card.querySelector('[data-a=edit]').onclick = () => noticeForm(n, () => adminNotices(body));
+    card.querySelector('[data-a=del]').onclick = async () => {
+      if (!(await confirmSheet('공지를 삭제할까요?', esc(n.title), '삭제', true))) return;
+      const { error } = await sb.from('notices').delete().eq('id', n.id); if (error) return toast(errMsg(error), { err: true });
+      await reloadAll(); adminNotices(body);
+    };
+  });
+}
+function noticeForm(n, after) {
+  const tags = ['안내', '이번 주 미션', '새 레터', '인증 마감', '다음 주 일정'];
+  const sh = openSheet(`<h3>${n ? '공지 수정' : '공지 등록'}</h3>
+    <label class="f"><span>분류</span><select id="nTag">${tags.map((t) => `<option ${n && n.tag === t ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
+    <label class="f"><span>제목</span><input type="text" id="nTitle" maxlength="120" value="${esc(n ? n.title : '')}"></label>
+    <label class="f"><span>내용</span><textarea id="nBody" maxlength="2000">${esc(n ? n.body || '' : '')}</textarea></label>
+    <label class="cbline"><input type="checkbox" id="nPin" ${n && n.pinned ? 'checked' : ''}> 맨 위에 고정</label>
+    <label class="cbline"><input type="checkbox" id="nPub" ${!n || n.is_public ? 'checked' : ''}> 공개</label>
+    <div class="err" id="nErr"></div>
+    <div class="actions"><button class="btn ghost" data-a="x">취소</button><button class="btn" data-a="save">저장</button></div>`);
+  sh.querySelector('[data-a=x]').onclick = closeSheet;
+  sh.querySelector('[data-a=save]').onclick = async () => {
+    const rec = { cohort_id: S.cohort.id, tag: $('#nTag').value, title: $('#nTitle').value.trim(), body: $('#nBody').value.trim() || null, pinned: $('#nPin').checked, is_public: $('#nPub').checked };
+    if (!rec.title) return ($('#nErr').textContent = '제목을 적어 주세요.');
+    const { error } = n ? await sb.from('notices').update(rec).eq('id', n.id) : await sb.from('notices').insert(rec);
+    if (error) return ($('#nErr').textContent = errMsg(error));
+    closeSheet(); toast('공지를 저장했어요'); await reloadAll(); after();
+  };
+}
+
+/* ---- 완주·시상 ---- */
+async function adminAwards(body) {
+  const c = S.cohort; const r = rule(c);
+  const ps = approvedParticipants();
+  const pids = ps.map((p) => p.id);
+  const logs = pids.length ? await selectAll('check_logs', (q) => q.in('participant_id', pids).order('created_at')) : [];
+  const act = {};
+  for (const l of logs) { const a = (act[l.participant_id] ||= { n: 0, first: null, last: null, edits: 0 }); a.n++; a.first ||= l.created_at; a.last = l.created_at; if (l.action !== 'check') a.edits++; }
+  const rows = ps.map((p) => ({ p, g: progressOf(p.id), a: S.admin.pa[p.id] || {}, act: act[p.id] || {} }))
+    .sort((x, y) => (y.g.candidate - x.g.candidate) || y.g.up - x.g.up || y.g.lt - x.g.lt);
+  const mvp = rows.filter((x) => x.a.award === 'mvp').length;
+  const growth = rows.filter((x) => x.a.award === 'growth').length;
+  const notesBy = {}; for (const n of S.admin.notes) (notesBy[n.participant_id] ||= []).push(n);
+  const fullWeeks = (g) => g.weeks.filter((x) => x.upTotal && x.up >= x.upTotal).length;
+  body.innerHTML = `
+  <div class="kpis">
+    <div class="kpi"><div class="k">완주 후보</div><div class="v">${rows.filter((x) => x.g.candidate).length}<small>명</small></div></div>
+    <div class="kpi"><div class="k">완주 확정</div><div class="v">${rows.filter((x) => x.p.completed_confirmed_at).length}<small>명</small></div></div>
+    <div class="kpi"><div class="k">MVP</div><div class="v">${mvp}<small>/1명</small></div></div>
+    <div class="kpi"><div class="k">성장상</div><div class="v">${growth}<small>/2명</small></div></div>
+  </div>
+  <p class="notecard" style="margin-top:12px">완주 후보 = 업로드 ${r.uploads}개${r.letters ? ` + 레터 미션 ${r.letters}개` : ''} 이상 체크한 사람(기준은 기수 설정에서 바꿀 수 있어요). 단톡방 인증을 확인한 뒤 <b>완주 확정</b>을 눌러 주세요. MVP·성장상은 자동으로 정하지 않아요. 아래 활동 기록과 메모를 참고해 직접 골라 주세요.</p>
+  <div class="tablewrap" style="margin-top:12px"><table class="dtable">
+    <thead><tr><th>닉네임</th><th>업로드</th><th>완주 주</th><th>레터 미션</th><th>체크 활동</th><th>완주</th><th>피드백권</th><th>시상</th><th>메모</th></tr></thead>
+    <tbody>${rows.map(({ p, g, a, act: ac }) => `<tr data-id="${p.id}">
+      <td><b>${esc(pname(p))}</b>${a.label && p.nickname ? `<div class="tiny muted">${esc(a.label)}</div>` : ''}</td>
+      <td>${g.up}/${r.uploads} ${g.candidate ? '<span class="chip">후보</span>' : ''}</td>
+      <td>${fullWeeks(g)}/${c.weeks}주</td>
+      <td>${g.lt}/${g.ltTotal} <span class="tiny muted">${pct(g.lt, g.ltTotal)}%</span></td>
+      <td class="tiny">${ac.n ? `${ac.n}회 (수정 ${ac.edits})<br><span class="muted">${dt(ac.first)} ~ ${dt(ac.last)}</span>` : '<span class="muted">없음</span>'}</td>
+      <td><label class="cbline" style="margin:0;font-size:13px"><input type="checkbox" data-a="confirm" ${p.completed_confirmed_at ? 'checked' : ''}> 확정</label></td>
+      <td><select data-a="fb" ${p.completed_confirmed_at ? '' : 'disabled'}><option value="none">미제공</option><option value="given" ${a.feedback_status === 'given' ? 'selected' : ''}>제공 완료</option><option value="used" ${a.feedback_status === 'used' ? 'selected' : ''}>사용 완료</option></select></td>
+      <td><select data-a="award"><option value="">-</option><option value="mvp" ${a.award === 'mvp' ? 'selected' : ''}>MVP</option><option value="growth" ${a.award === 'growth' ? 'selected' : ''}>성장상</option></select></td>
+      <td><button class="btn soft sm" data-a="notes">메모 ${(notesBy[p.id] || []).length || ''}</button></td></tr>`).join('') || '<tr><td colspan="9" class="muted">참가자가 없어요.</td></tr>'}</tbody></table></div>`;
+  $$('tr[data-id]', body).forEach((tr) => {
+    const id = tr.dataset.id; const row = rows.find((x) => x.p.id === id);
+    tr.querySelector('[data-a=confirm]').onchange = async (e) => {
+      if (e.target.checked && !row.g.candidate && !(await confirmSheet('아직 완주 기준에 못 미쳐요', `체크한 업로드가 ${row.g.up}/${r.uploads}개예요. 그래도 완주로 확정할까요?`, '확정'))) { e.target.checked = false; return; }
+      await updParticipant(id, { completed_confirmed_at: e.target.checked ? new Date().toISOString() : null });
+      toast(e.target.checked ? '완주 확정했어요 🎉' : '완주 확정을 취소했어요'); adminAwards(body);
+    };
+    tr.querySelector('[data-a=fb]').onchange = async (e) => { await updPA(id, { feedback_status: e.target.value }); toast('피드백권 상태를 저장했어요'); };
+    tr.querySelector('[data-a=award]').onchange = async (e) => { await updPA(id, { award: e.target.value || null }); toast('시상 정보를 저장했어요'); adminAwards(body); };
+    tr.querySelector('[data-a=notes]').onclick = () => notesSheet(row.p, () => adminAwards(body));
+  });
+}
+function notesSheet(p, after) {
+  const list = S.admin.notes.filter((n) => n.participant_id === p.id);
+  const sh = openSheet(`<h3>${esc(pname(p))} 활동 메모</h3><p class="small muted" style="margin:0">단톡방 소통, 다른 리메이트에게 준 피드백 등 시상 참고용 메모예요. 관리자만 볼 수 있어요.</p>
+    <textarea id="noteIn" maxlength="2000" placeholder="예: 12/10 단톡방에서 다른 분 릴스에 꼼꼼한 피드백" style="margin-top:10px"></textarea>
+    <button class="btn sm" id="noteAdd" style="margin-top:8px">메모 추가</button>
+    <div style="margin-top:12px">${list.map((n) => `<div class="logline"><span class="t">${dt(n.created_at)}</span><span class="grow" style="white-space:pre-wrap">${esc(n.body)}</span><button class="linkbtn" data-del="${n.id}">삭제</button></div>`).join('') || '<div class="muted small">아직 메모가 없어요.</div>'}</div>
+    <div class="actions"><button class="btn ghost" data-a="x">닫기</button></div>`);
+  sh.querySelector('[data-a=x]').onclick = () => { closeSheet(); after(); };
+  $('#noteAdd').onclick = async () => {
+    const body = $('#noteIn').value.trim(); if (!body) return;
+    const { data, error } = await sb.from('admin_notes').insert({ participant_id: p.id, body }).select('*').single();
+    if (error) return toast(errMsg(error), { err: true });
+    S.admin.notes.unshift(data); notesSheet(p, after);
+  };
+  $$('[data-del]', sh).forEach((b) => (b.onclick = async () => {
+    const { error } = await sb.from('admin_notes').delete().eq('id', b.dataset.del); if (error) return toast(errMsg(error), { err: true });
+    S.admin.notes = S.admin.notes.filter((n) => String(n.id) !== b.dataset.del); notesSheet(p, after);
+  }));
+}
+
+/* ---- 체크 기록 ---- */
+async function adminLogs(body) {
+  const ps = S.data.participants;
+  const pids = ps.map((p) => p.id);
+  body.innerHTML = '<div class="muted small">불러오는 중…</div>';
+  const logs = pids.length ? await selectAll('check_logs', (q) => q.in('participant_id', pids).order('created_at', { ascending: false })) : [];
+  const nm = Object.fromEntries(ps.map((p) => [p.id, pname(p)]));
+  const draw = (who) => {
+    const ls = who ? logs.filter((l) => l.participant_id === who) : logs;
+    $('#logList').innerHTML = ls.slice(0, 500).map((l) => logLine(l, nm[l.participant_id])).join('') || '<div class="muted small">기록이 없어요.</div>';
+  };
+  body.innerHTML = `<div class="row between"><select id="logWho" style="max-width:260px"><option value="">전체 참가자</option>${[...ps].sort((a, b) => pname(a).localeCompare(pname(b), 'ko')).map((p) => `<option value="${p.id}">${esc(pname(p))}</option>`).join('')}</select>
+    <button class="btn ghost sm" id="csv2">CSV로 받기</button></div>
+    <p class="tiny muted">체크·해제·날짜 변경이 모두 남아요(최근 500건 표시, CSV에는 전체). “운영자 수정”은 관리자가 대신 고친 기록이에요.</p>
+    <div class="card" id="logList"></div>`;
+  $('#logWho').onchange = (e) => draw(e.target.value);
+  $('#csv2').onclick = exportLogsCsv;
+  draw('');
+}
+
+/* ---- 기수 설정 ---- */
+function adminSettings(body) {
+  const c = S.cohort; const r = rule(c); const it = introData(c);
+  body.innerHTML = `
+  <div class="card">
+    <h2 style="font-size:17px">${esc(c.name)} 설정</h2>
+    <label class="f"><span>프로그램 이름</span><input type="text" id="sName" value="${esc(c.name)}"></label>
+    <div class="row"><label class="f grow"><span>시작일 (WEEK 1 첫날)</span><input type="date" id="sStart" value="${c.start_date}"></label>
+      <label class="f grow"><span>주 수</span><input type="number" id="sWeeks" min="1" max="12" value="${c.weeks}"></label>
+      <label class="f grow"><span>주당 업로드 개수</span><input type="number" id="sUp" min="1" max="7" value="${c.uploads_per_week}"></label></div>
+    <label class="f"><span>운영 상태</span><select id="sStatus">
+      <option value="active" ${c.status === 'active' ? 'selected' : ''}>운영 중 (참가자가 체크 가능)</option>
+      <option value="readonly" ${c.status === 'readonly' ? 'selected' : ''}>읽기 전용 (기록 보기만, 관리자는 수정 가능)</option>
+      <option value="draft" ${c.status === 'draft' ? 'selected' : ''}>준비 중 (참가자에게 숨김)</option></select></label>
+    <hr class="soft"><b>완주 기준</b>
+    <div class="row"><label class="f grow"><span>기본 업로드 몇 개 이상</span><input type="number" id="rUp" min="0" value="${r.uploads}"></label>
+      <label class="f grow"><span>레터 미션 몇 개 이상 (0 = 안 봄)</span><input type="number" id="rLt" min="0" value="${r.letters}"></label></div>
+    <hr class="soft"><b>소개 화면 문구</b> <span class="tiny muted">(로그인 안 한 사람도 보는 화면)</span>
+    <label class="f"><span>한 줄 소개</span><input type="text" id="iTag" value="${esc(it.tagline)}"></label>
+    <label class="f"><span>미션 (한 줄에 하나)</span><textarea id="iMis">${esc(it.missions.join('\n'))}</textarea></label>
+    <label class="f"><span>팁 한 줄</span><input type="text" id="iNote" value="${esc(it.note)}"></label>
+    <label class="f"><span>완주 혜택 (한 줄에 하나, “대상 | 혜택”)</span><textarea id="iRew">${esc(it.rewards.map((x) => `${x.title} | ${x.desc}`).join('\n'))}</textarea></label>
+    <div class="err" id="sErr"></div>
+    <button class="btn" id="sSave" style="margin-top:8px">설정 저장</button>
+    ${c.is_current ? '<span class="chip ok" style="margin-left:8px">현재 기수</span>' : '<button class="btn ghost" id="sCur" style="margin-left:8px">현재 기수로 지정</button>'}
+  </div>
+
+  <div class="card peach">
+    <h2 style="font-size:17px">새 기수 만들기</h2>
+    <p class="small muted" style="margin:4px 0 0">이전 기수 기록은 그대로 남아요. 새 기수는 참가자·레터·공지가 비어 있는 상태로 시작하고, 소개 문구는 지금 기수에서 복사해요.</p>
+    <div class="row"><label class="f grow"><span>이름</span><input type="text" id="nName" placeholder="예: 리메이트 INSTAGRAM 3기"></label>
+      <label class="f grow"><span>주소용 짧은 이름(영문)</span><input type="text" id="nSlug" placeholder="예: insta-3"></label></div>
+    <div class="row"><label class="f grow"><span>시작일</span><input type="date" id="nStart"></label>
+      <label class="f grow"><span>주 수</span><input type="number" id="nWeeks" value="4" min="1" max="12"></label>
+      <label class="f grow"><span>주당 업로드</span><input type="number" id="nUp" value="2" min="1" max="7"></label></div>
+    <label class="cbline"><input type="checkbox" id="nCur"> 만들자마자 현재 기수로 지정 (참가자 첫 화면이 새 기수로 바뀜)</label>
+    <div class="err" id="nErr"></div>
+    <button class="btn brown" id="nMake" style="margin-top:6px">새 기수 만들기</button>
+  </div>
+
+  <div class="card">
+    <h2 style="font-size:17px">관리자 링크</h2>
+    <p class="small muted" style="margin:4px 0 0">관리자 화면은 <b>관리자 링크</b>로 한 번 열면 그 기기에서는 계속 열려요. 링크가 남에게 알려졌다면 새로 만드세요. 지금 이 기기를 뺀 다른 관리자 기기는 모두 풀려요.</p>
+    <button class="btn ghost" id="rotAdmin" style="margin-top:10px">관리자 링크 새로 만들기</button>
+  </div>`;
+  $('#sSave').onclick = async () => {
+    const weeks = Number($('#sWeeks').value); const up = Number($('#sUp').value);
+    const rewards = $('#iRew').value.split('\n').map((x) => x.trim()).filter(Boolean).map((x) => { const [t, ...d] = x.split('|'); return { title: t.trim(), desc: d.join('|').trim() }; });
+    const patch = {
+      name: $('#sName').value.trim(), start_date: $('#sStart').value, weeks, uploads_per_week: up, status: $('#sStatus').value,
+      completion_rule: { ...(c.completion_rule || {}), uploads_required: Number($('#rUp').value), letter_missions_required: Number($('#rLt').value) },
+      intro: { ...(c.intro || {}), tagline: $('#iTag').value.trim(), missions: $('#iMis').value.split('\n').map((x) => x.trim()).filter(Boolean), note: $('#iNote').value.trim(), rewards },
+    };
+    if (!patch.name || !patch.start_date) return ($('#sErr').textContent = '이름과 시작일은 꼭 있어야 해요.');
+    try {
+      await sbUpd('cohorts', c.id, patch);
+      if (weeks !== c.weeks || up !== c.uploads_per_week) await rpc('admin_sync_upload_missions', { p_cohort: c.id });
+      await reloadAll(); toast('설정을 저장했어요'); render();
+    } catch (err) { $('#sErr').textContent = errMsg(err); }
+  };
+  if ($('#sCur')) $('#sCur').onclick = async () => { await rpc('admin_set_current', { p_cohort: c.id }); await reloadAll(); toast('현재 기수로 지정했어요'); render(); };
+  $('#nMake').onclick = async () => {
+    const name = $('#nName').value.trim(); const slug = $('#nSlug').value.trim().toLowerCase();
+    if (!name || !slug || !$('#nStart').value) return ($('#nErr').textContent = '이름·짧은 이름·시작일을 넣어 주세요.');
+    if (!/^[a-z0-9-]{2,40}$/.test(slug)) return ($('#nErr').textContent = '짧은 이름은 영문 소문자·숫자·- 만 써 주세요.');
+    try {
+      const id = await rpc('admin_create_cohort', { p_name: name, p_slug: slug, p_start: $('#nStart').value, p_weeks: Number($('#nWeeks').value), p_uploads: Number($('#nUp').value), p_make_current: $('#nCur').checked, p_intro: { ...(c.intro || {}), title: name } });
+      await loadCohorts(); S.cohort = S.cohorts.find((x) => x.id === id); S.data = null; S.admin = null; S.viewWeek = null;
+      toast('새 기수를 만들었어요'); render();
+    } catch (err) { $('#nErr').textContent = errMsg(err); }
+  };
+  $('#rotAdmin').onclick = async () => {
+    if (!(await confirmSheet('관리자 링크를 새로 만들까요?', '예전 관리자 링크는 바로 못 쓰게 되고, 이 기기를 뺀 관리자 기기는 풀려요. 새 링크는 한 번만 보여 주니 꼭 저장하세요.', '새로 만들기', true))) return;
+    const code = await rpc('admin_rotate_admin_code');
+    const link = `${SITE_URL}#/admin?a=${code}`;
+    const sh = openSheet(`<h3>새 관리자 링크</h3><p class="small muted">지금만 보여요. 나에게 보내는 카톡이나 잠금 메모에 저장하세요. 다른 기기에서 이 링크를 한 번 열면 관리자로 등록돼요.</p><textarea readonly style="min-height:90px">${esc(link)}</textarea><div class="actions"><button class="btn" data-a="cp">복사</button></div>`);
+    sh.querySelector('[data-a=cp]').onclick = () => copyText(link);
+  };
+}
+
+/* ---------------- 시작 ---------------- */
+async function boot() {
+  if (!CFG.url || !CFG.key) { $('#app').innerHTML = '<div class="card">설정(config.js)이 비어 있어요.</div>'; return; }
+  try {
+    await loadMe();
+    await loadCohorts();
+  } catch (e) { console.error(e); }
+  await render();
+  // 다른 탭·앱에 갔다가 돌아오면 새 미션·공지를 다시 불러온다
+  let last = Date.now();
+  document.addEventListener('visibilitychange', async () => {
+    if (document.visibilityState !== 'visible' || Date.now() - last < 30000 || $('.sheet')) return;
+    last = Date.now();
+    await loadMe(); await loadCohorts(); S.data = null; S.admin = null;
+    render();
+  });
+}
+window.closeSheet = closeSheet;
+boot();
