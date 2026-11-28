@@ -280,13 +280,17 @@ function parseHash() {
   const [path, qs] = h.split('?');
   return { path: path || '', params: new URLSearchParams(qs || '') };
 }
-let rendering = false;
+let rendering = false, renderAgain = false;
 async function render() {
-  if (rendering) return;
+  if (rendering) { renderAgain = true; return; }
   rendering = true;
-  try { await renderInner(); }
-  catch (e) { console.error(e); $('#app').innerHTML = `<div class="card center"><p>${esc(errMsg(e))}</p><button class="btn" onclick="location.reload()">새로고침</button></div>`; }
-  finally { rendering = false; }
+  try {
+    do {
+      renderAgain = false;
+      try { await renderInner(); }
+      catch (e) { console.error(e); $('#app').innerHTML = `<div class="card center"><p>${esc(errMsg(e))}</p><button class="btn" onclick="location.reload()">새로고침</button></div>`; }
+    } while (renderAgain);
+  } finally { rendering = false; }
 }
 async function renderInner() {
   const { path, params } = parseHash();
