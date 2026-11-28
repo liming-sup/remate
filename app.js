@@ -182,7 +182,8 @@ async function loadCohorts() {
   const keep = S.cohort && S.cohorts.find((c) => c.id === S.cohort.id);
   let byRoom = null;
   if (ROOM && !keep) { try { const id = await rpc('room_cohort'); byRoom = id && S.cohorts.find((c) => c.id === id); } catch (e) { console.warn(e); } }
-  S.cohort = keep || byRoom || S.cohorts.find((c) => c.is_current) || S.cohorts[0] || null;
+  const adminPick = S.me.is_admin && !keep && S.cohorts.find((c) => c.id === LS.get('remate-admin-cohort'));
+  S.cohort = keep || adminPick || byRoom || S.cohorts.find((c) => c.is_current) || S.cohorts[0] || null;
   S.roomOk = false;
   if (S.cohort && (ROOM || S.me.is_admin)) {
     try { S.roomOk = !!(await rpc('room_ok', { p_cohort: S.cohort.id })); } catch (e) { console.warn(e); }
@@ -743,7 +744,7 @@ async function renderAdmin(tab) {
       ${S.cohorts.length > 1 ? `<select id="cohortSel" style="width:auto;min-height:36px;padding:4px 10px;font-size:14px">${S.cohorts.map((x) => `<option value="${x.id}" ${x.id === c.id ? 'selected' : ''}>${esc(x.name)}${x.is_current ? ' (현재)' : ''}</option>`).join('')}</select>` : `<span class="small muted">${esc(c.name)}</span>`}</span></div>
     <nav class="admintabs">${ADMIN_TABS.map(([k, l]) => `<a href="#/admin/${k}" class="${tab === k ? 'on' : ''}">${l}</a>`).join('')}</nav>
     <div id="adminBody"></div>`;
-  if ($('#cohortSel')) $('#cohortSel').onchange = async (e) => { S.cohort = S.cohorts.find((x) => x.id === e.target.value); S.data = null; S.admin = null; S.viewWeek = null; render(); };
+  if ($('#cohortSel')) $('#cohortSel').onchange = async (e) => { LS.set('remate-admin-cohort', e.target.value); S.cohort = S.cohorts.find((x) => x.id === e.target.value); S.data = null; S.admin = null; S.viewWeek = null; render(); };
   const body = $('#adminBody');
   const fn = { stats: adminStats, people: adminPeople, letters: adminLetters, notices: adminNotices, awards: adminAwards, logs: adminLogs, settings: adminSettings }[tab] || adminStats;
   await fn(body);
@@ -1293,7 +1294,7 @@ function adminSettings(body) {
     if (!/^[a-z0-9-]{2,40}$/.test(slug)) return ($('#nErr').textContent = '짧은 이름은 영문 소문자·숫자·- 만 써 주세요.');
     try {
       const id = await rpc('admin_create_cohort', { p_name: name, p_slug: slug, p_start: $('#nStart').value, p_weeks: Number($('#nWeeks').value), p_uploads: Number($('#nUp').value), p_make_current: $('#nCur').checked, p_intro: { ...(c.intro || {}), title: name } });
-      await loadCohorts(); S.cohort = S.cohorts.find((x) => x.id === id); S.data = null; S.admin = null; S.viewWeek = null;
+      LS.set('remate-admin-cohort', id); await loadCohorts(); S.cohort = S.cohorts.find((x) => x.id === id); S.data = null; S.admin = null; S.viewWeek = null;
       toast('새 기수를 만들었어요'); render();
     } catch (err) { $('#nErr').textContent = errMsg(err); }
   };
