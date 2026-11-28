@@ -609,7 +609,7 @@ function renderBoard() {
   const cw = currentWeek(c);
   let table;
   if (S.boardTab === 'upload') {
-    table = `<table class="board"><thead><tr><th class="nick">닉네임</th><th>전체</th>${Array.from({ length: c.weeks }, (_, i) => `<th>${i + 1}주차${i + 1 === cw ? ' ·now' : ''}<br><span style="font-weight:600">${md(weekRange(c, i + 1)[0])}~</span></th>`).join('')}</tr></thead><tbody>
+    table = `<table class="board"><thead><tr><th class="nick">닉네임</th><th>전체</th>${Array.from({ length: c.weeks }, (_, i) => `<th>${i + 1}주차${i + 1 === cw ? ' ✦' : ''}<br><span style="font-weight:600">${md(weekRange(c, i + 1)[0])}~</span></th>`).join('')}</tr></thead><tbody>
       ${people.map((p) => { const g = prog[p.id]; return `<tr class="${me && me.id === p.id ? 'me' : ''}"><td class="nick"><button data-p="${p.id}">${esc(p.nickname)}</button>${p.completed_confirmed_at ? ' 🏅' : ''}</td>
         <td class="total">${g.up}/${r.uploads}</td>${g.weeks.map((x) => `<td><span class="cell ${cellCls(x.up, x.upTotal)}">${x.up}/${x.upTotal}</span></td>`).join('')}</tr>`; }).join('')}
       </tbody></table>`;
