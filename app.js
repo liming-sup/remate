@@ -319,7 +319,12 @@ async function renderInner() {
   }
   location.replace('#/');
 }
-window.addEventListener('hashchange', () => { window.scrollTo(0, 0); render(); });
+window.addEventListener('hashchange', () => {
+  // 이미 열린 화면에서 새 참여 링크를 누른 경우: 방 키를 바꿔 다시 연다
+  const k = new URLSearchParams(location.hash.split('?')[1] || '').get('k');
+  if (k && k !== ROOM) { LS.set('remate-room', k); location.reload(); return; }
+  window.scrollTo(0, 0); render();
+});
 
 async function adminEnter(code) {
   $('#app').innerHTML = '<div class="loading">관리자 확인 중…</div>';
