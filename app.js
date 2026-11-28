@@ -294,7 +294,7 @@ async function renderInner() {
   app.classList.toggle('wide', path === 'board' || path.startsWith('admin'));
 
   // 관리자 링크(#/admin?a=코드)로 열었을 때: 이 기기를 관리자로 등록
-  if (path.startsWith('admin') && params.get('a')) return adminEnter(params.get('a'));
+  if (path.startsWith('admin') && params.get('a') && !(await adminEnter(params.get('a')))) return;
 
   renderNav(path);
   if (!S.cohort || !canSee()) return renderIntro();
@@ -325,9 +325,10 @@ async function adminEnter(code) {
     await loadMe(); await loadCohorts(); S.data = null;
     history.replaceState(null, '', location.pathname + location.search + '#/admin');
     toast('관리자로 열었어요. 이 기기에서는 다음부터 그냥 열려요');
-    render();
+    return true;
   } catch (e) {
     $('#app').innerHTML = `<div class="card center"><p>${esc(errMsg(e))}</p></div>`;
+    return false;
   }
 }
 
