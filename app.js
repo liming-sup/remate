@@ -565,6 +565,7 @@ function renderHome(me) {
   <div class="sec-title"><h2>💌 리메이트 레터 미션</h2><span class="sub">WEEK ${w}</span></div>
   <div class="card" id="letList">${groups.length ? groups.map(({ letter, missions }) => `
       <div class="lettergroup"><div class="lh"><b>${letterLabel(letter)}</b>${letter.url ? `<a class="linkbtn" href="${esc(letter.url)}" target="_blank" rel="noopener">레터 읽기 ↗</a>` : ''}</div>
+      ${letterThumbs(letter)}
       <ul class="checklist">${missions.map((m) => checkItemHtml(m, pid)).join('')}</ul></div>`).join('')
     : `<div class="empty"><img src="${IMG('liming_letter')}" alt="">${w > cw && cw > 0 ? '다음 주 레터가 발행되면 미션이 여기에 생겨요.' : '레터가 발행되면 미션이 여기에 생겨요.'}</div>`}
   </div>
@@ -582,6 +583,7 @@ function renderHome(me) {
   $('#wPrev').onclick = () => { S.viewWeek = Math.max(1, w - 1); renderHome(me); };
   $('#wNext').onclick = () => { S.viewWeek = Math.min(c.weeks, w + 1); renderHome(me); };
   if (!ro) bindChecks($('#app'), pid, () => renderHome(me));
+  bindViewers($('#app'), pid, () => renderHome(me));
 }
 function daysBetween(a, b) {
   const p = (s) => { const [y, m, d] = s.split('-').map(Number); return Date.UTC(y, m - 1, d); };
@@ -683,6 +685,7 @@ function renderLetters() {
           <h3>${esc(l.title)}</h3></div>
           ${pid && ms.length ? `<span class="chip ${d === ms.length ? 'ok' : ''}">${d === ms.length ? '완료' : `${d}/${ms.length}`}</span>` : ''}</div>
         ${l.summary ? `<p class="sum">${esc(l.summary)}</p>` : ''}
+        ${letterThumbs(l)}
         ${ms.length ? `<ul class="checklist" style="margin-top:8px">${ms.map((m) => pid ? checkItemHtml(m, pid) : `<li class="check readonly"><span class="txt"><b>· ${esc(m.title)}</b>${m.detail ? `<small>${esc(m.detail)}</small>` : ''}</span></li>`).join('')}</ul>` : ''}
         ${l.url ? `<a class="btn soft sm" style="margin-top:10px" href="${esc(l.url)}" target="_blank" rel="noopener">레터 읽기 ↗</a>` : ''}
       </div>`;
@@ -690,6 +693,7 @@ function renderLetters() {
   }
   $('#app').innerHTML = html;
   if (pid && c.status === 'active') bindChecks($('#app'), pid, () => renderLetters());
+  bindViewers($('#app'), pid, () => renderLetters());
 }
 
 /* ---------------- 내 기록 ---------------- */
@@ -975,7 +979,7 @@ function adminLetters(body) {
   const c = S.cohort;
   const D = S.data;
   const letters = [...D.letters].sort((a, b) => a.week - b.week || a.sort_order - b.sort_order);
-  let html = `<div class="row between"><p class="small muted" style="margin:0">레터를 발행할 때마다 등록하세요. <b>공개</b>로 두면 참가자 화면에 바로 나타나요.</p><button class="btn" id="newLetter">＋ 새 레터 등록</button></div>`;
+  let html = `<div class="row between"><p class="small muted" style="margin:0">레터 카드뉴스를 올릴 때마다 체크 항목이 함께 생겨요. <b>공개</b>로 두면 참가자 화면에 바로 나타나요.</p><button class="btn" id="newLetter">＋ 새 레터 올리기</button></div>`;
   for (let w = 1; w <= c.weeks; w++) {
     const ls = letters.filter((l) => l.week === w);
     const [ws, we] = weekRange(c, w);
@@ -988,6 +992,7 @@ function adminLetters(body) {
         <span class="tiny muted">${l.number ? `#${String(l.number).padStart(2, '0')} · ` : ''}${l.published_on ? mdw(l.published_on) + ' 발행' : '날짜 없음'} · 순서 ${l.sort_order}</span>
         <h3>${esc(l.title)}</h3></div><span class="chip ${l.is_public ? 'ok' : 'gray'}">${l.is_public ? '공개' : '비공개'}</span></div>
         ${l.summary ? `<p class="sum">${esc(l.summary)}</p>` : ''}
+        ${letterThumbs(l) || '<p class="tiny muted">카드 이미지 없음</p>'}
         <ul class="checklist" style="margin-top:6px">${ms.map((m) => `<li class="check readonly"><span class="txt"><b>${m.is_public ? '' : '🔒 '}${esc(m.title)}</b>${m.detail ? `<small>${esc(m.detail)}</small>` : ''}</span><span class="tiny muted">${ps.filter((p) => isDone(p.id, m.id)).length}/${ps.length}명</span></li>`).join('') || '<li class="small muted">미션 없음</li>'}</ul>
         <div class="acts row" style="margin-top:8px">
           <button class="btn soft sm" data-a="edit">수정</button>
@@ -998,6 +1003,7 @@ function adminLetters(body) {
     });
   }
   body.innerHTML = html;
+  bindViewers(body, null);
   $('#newLetter').onclick = () => letterForm(null, () => adminLetters(body));
   $$('[data-l]', body).forEach((card) => {
     const l = D.letters.find((x) => x.id === card.dataset.l);
@@ -1016,6 +1022,7 @@ function adminLetters(body) {
         const n = D.checks.filter((k) => ms.some((m) => m.id === k.mission_id) && k.done).length;
         if (!(await confirmSheet('레터를 삭제할까요?', `미션 ${ms.length}개와 참가자 체크 ${n}건이 함께 지워져요. 숨기기만 하려면 “비공개로”를 쓰세요.`, '삭제', true))) return;
         const { error } = await sb.from('letters').delete().eq('id', l.id); if (error) return toast(errMsg(error), { err: true });
+        if ((l.images || []).length) await sb.storage.from('letters').remove(l.images.map((x) => x.path));
       }
       await reloadAll(); adminLetters(body);
     }));
@@ -1026,6 +1033,26 @@ async function sbUpd(table, id, patch) {
   if (error) { toast(errMsg(error), { err: true }); throw error; }
 }
 function weekOfDate(c, d) { const w = currentWeek(c, d); return clampWeek(c, w || 1); }
+const DEFAULT_LETTER_MISSION = '레터 속 미션 실천하기';
+/* 카드 이미지를 1080px JPEG로 줄인다(휴대폰에서 빨리 열리게) */
+async function toJpeg(file) {
+  const bmp = await createImageBitmap(file);
+  const scale = Math.min(1, 1080 / bmp.width);
+  const w = Math.round(bmp.width * scale), h = Math.round(bmp.height * scale);
+  const cv = document.createElement('canvas'); cv.width = w; cv.height = h;
+  const ctx = cv.getContext('2d'); ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, w, h); ctx.drawImage(bmp, 0, 0, w, h);
+  const blob = await new Promise((r) => cv.toBlob(r, 'image/jpeg', 0.88));
+  return { blob, w, h };
+}
+function pickImageFiles(list) {
+  return [...list].filter((f) => /^image\/(png|jpeg|webp)$/.test(f.type) && !/미리보기|preview/i.test(f.name))
+    .sort((a, b) => a.name.localeCompare(b.name, 'ko', { numeric: true }));
+}
+/* 레터 편집기 폴더 이름: LETTER08_제목_2026-11-29 */
+function parseLetterFolder(name) {
+  const m = /^LETTER\s*0*(\d+)[_\s-]+(.+?)(?:[_\s-]+(\d{4}-\d{2}-\d{2}))?$/i.exec(name || '');
+  return m ? { number: Number(m[1]), title: m[2].replace(/_/g, ' ').trim(), date: m[3] || null } : null;
+}
 function letterForm(l, after) {
   const c = S.cohort;
   const D = S.data;
@@ -1035,29 +1062,76 @@ function letterForm(l, after) {
   let rows = existing.map((m) => ({ id: m.id, title: m.title, detail: m.detail || '', is_public: m.is_public }));
   if (!rows.length) rows = [{ title: '', detail: '', is_public: true }];
   const removed = [];
+  let imgs = l ? (l.images || []).map((x) => ({ ...x, url: imgUrl(x.path) })) : [];
+  const removedImgs = [];
   const pubDate = l ? l.published_on || '' : today;
-  const sh = openSheet(`<h3>${l ? '레터 수정' : '새 레터 등록'}</h3>
-    <div class="row"><label class="f" style="flex:2"><span>레터 제목</span><input type="text" id="lTitle" maxlength="120" value="${esc(l ? l.title : '')}" placeholder="예: 프로필 정리하기"></label>
+  const sh = openSheet(`<h3>${l ? '레터 수정' : '새 레터 올리기'}</h3>
+    <div class="mrow" style="margin-top:6px">
+      <div class="row between"><b>카드뉴스 이미지</b><span class="small muted" id="imgCount"></span></div>
+      <p class="tiny muted" style="margin:4px 0 8px">레터 편집기에서 내보낸 폴더(LETTER08_제목_날짜)를 통째로 고르면 번호·제목·날짜가 자동으로 채워져요. 휴대폰에서는 사진첩에서 카드를 여러 장 골라도 돼요.</p>
+      <div class="row">
+        <label class="btn soft sm" style="cursor:pointer">📁 폴더 고르기<input type="file" id="lFolder" webkitdirectory multiple hidden></label>
+        <label class="btn soft sm" style="cursor:pointer">🖼️ 이미지 고르기<input type="file" id="lFiles" accept="image/png,image/jpeg,image/webp" multiple hidden></label>
+      </div>
+      <div class="imgedit" id="imgEdit"></div>
+    </div>
+    <div class="row"><label class="f" style="flex:2"><span>레터 제목</span><input type="text" id="lTitle" maxlength="120" value="${esc(l ? l.title : '')}" placeholder="예: 대본 쓰기 전에 꼭 알아야 할 2가지"></label>
       <label class="f" style="flex:1;min-width:90px"><span>레터 번호</span><input type="number" id="lNum" min="1" value="${l ? l.number || '' : nextNum}"></label></div>
     <div class="row"><label class="f grow"><span>발행 날짜</span><input type="date" id="lDate" value="${pubDate}"></label>
-      <label class="f grow"><span>주차</span><select id="lWeek">${Array.from({ length: c.weeks }, (_, i) => `<option value="${i + 1}">WEEK ${i + 1} (${md(weekRange(c, i + 1)[0])}~)</option>`).join('')}</select></label></div>
-    <label class="f"><span>짧은 설명</span><textarea id="lSum" maxlength="600" placeholder="레터 한 줄 소개">${esc(l ? l.summary || '' : '')}</textarea></label>
-    <label class="f"><span>관련 레터 링크 (선택)</span><input type="url" id="lUrl" value="${esc(l ? l.url || '' : '')}" placeholder="https://notion.so/..."></label>
-    <div class="row"><label class="f grow"><span>게시 순서 (작을수록 위)</span><input type="number" id="lOrder" value="${l ? l.sort_order : (D.letters.length + 1) * 10}"></label>
-      <label class="cbline grow" style="margin-top:34px"><input type="checkbox" id="lPub" ${!l || l.is_public ? 'checked' : ''}> 공개 (참가자에게 보이기)</label></div>
-    <hr class="soft"><div class="row between"><b>레터 미션</b><button class="btn soft sm" id="addM">＋ 미션 추가</button></div>
+      <label class="f grow"><span>주차 (날짜로 자동)</span><select id="lWeek">${Array.from({ length: c.weeks }, (_, i) => `<option value="${i + 1}">WEEK ${i + 1} (${md(weekRange(c, i + 1)[0])}~)</option>`).join('')}</select></label></div>
+    <label class="cbline"><input type="checkbox" id="lPub" ${!l || l.is_public ? 'checked' : ''}> 바로 공개 (참가자 화면에 지금 보이기)</label>
+    <hr class="soft"><div class="row between"><b>체크할 미션</b><button class="btn soft sm" id="addM">＋ 미션 추가</button></div>
+    <p class="tiny muted" style="margin:4px 0 0">비워 두면 “${DEFAULT_LETTER_MISSION}” 체크 항목이 자동으로 하나 생겨요. 카드 속 TODAY'S MISSION 문구를 적어 두면 더 알아보기 쉬워요.</p>
     <div id="mRows"></div>
+    <details style="margin-top:12px"><summary class="small" style="cursor:pointer;color:var(--brown)">추가 정보 (선택)</summary>
+      <label class="f"><span>짧은 설명</span><textarea id="lSum" maxlength="600" placeholder="레터 한 줄 소개">${esc(l ? l.summary || '' : '')}</textarea></label>
+      <label class="f"><span>외부 링크 (노션 등)</span><input type="url" id="lUrl" value="${esc(l ? l.url || '' : '')}" placeholder="https://..."></label>
+      <label class="f"><span>같은 주 안 게시 순서 (작을수록 위)</span><input type="number" id="lOrder" value="${l ? l.sort_order : (D.letters.length + 1) * 10}"></label>
+    </details>
     <div class="err" id="lErr"></div>
     <div class="actions"><button class="btn ghost" data-a="x">취소</button><button class="btn" data-a="save">저장</button></div>`, { wide: true });
   $('#lWeek').value = String(l ? l.week : weekOfDate(c, pubDate || today));
   $('#lDate').onchange = (e) => { if (e.target.value) $('#lWeek').value = String(weekOfDate(c, e.target.value)); };
+
+  const drawImgs = () => {
+    $('#imgCount').textContent = imgs.length ? `${imgs.length}장` : '아직 없음';
+    $('#imgEdit').innerHTML = imgs.map((x, i) => `<div class="imgcell" data-i="${i}"><img src="${esc(x.url)}" alt=""><span class="no">${i + 1}</span>
+      <span class="ctl"><button type="button" data-g="left" ${i === 0 ? 'disabled' : ''}>◀</button><button type="button" data-g="del">✕</button><button type="button" data-g="right" ${i === imgs.length - 1 ? 'disabled' : ''}>▶</button></span></div>`).join('');
+    $$('#imgEdit [data-g]').forEach((b) => (b.onclick = () => {
+      const i = Number(b.closest('.imgcell').dataset.i);
+      if (b.dataset.g === 'del') { const [x] = imgs.splice(i, 1); if (x.path) removedImgs.push(x.path); }
+      else { const j = b.dataset.g === 'left' ? i - 1 : i + 1; [imgs[i], imgs[j]] = [imgs[j], imgs[i]]; }
+      drawImgs();
+    }));
+  };
+  const addFiles = (files, replace) => {
+    const fs = pickImageFiles(files);
+    if (!fs.length) return toast('이미지(PNG·JPG)가 없어요', { err: true });
+    if (replace) { imgs.forEach((x) => x.path && removedImgs.push(x.path)); imgs = []; }
+    imgs = imgs.concat(fs.map((f) => ({ file: f, url: URL.createObjectURL(f) })));
+    drawImgs();
+  };
+  $('#lFolder').onchange = (e) => {
+    const files = [...e.target.files];
+    const folder = files[0] && files[0].webkitRelativePath ? files[0].webkitRelativePath.split('/')[0] : '';
+    const info = parseLetterFolder(folder);
+    if (info) {
+      if (!$('#lTitle').value.trim() || !l) $('#lTitle').value = info.title;
+      if (!l) $('#lNum').value = info.number;
+      if (info.date && !l) { $('#lDate').value = info.date; $('#lWeek').value = String(weekOfDate(c, info.date)); }
+    }
+    addFiles(files, true);
+  };
+  $('#lFiles').onchange = (e) => addFiles(e.target.files, false);
+  drawImgs();
+
   const drawRows = () => {
     $('#mRows').innerHTML = rows.map((r, i) => `<div class="mrow" data-i="${i}">
       <div class="row between"><b class="small">미션 ${i + 1}</b><span class="row">
         <button class="btn ghost sm" data-m="up" ${i === 0 ? 'disabled' : ''}>▲</button><button class="btn ghost sm" data-m="down" ${i === rows.length - 1 ? 'disabled' : ''}>▼</button>
         <button class="btn danger sm" data-m="del">삭제</button></span></div>
-      <label class="f"><span>미션 제목</span><input type="text" data-f="title" maxlength="120" value="${esc(r.title)}" placeholder="예: 레퍼런스 콘텐츠 5개 수집하기"></label>
-      <label class="f"><span>미션 상세 내용</span><textarea data-f="detail" maxlength="1000" style="min-height:64px">${esc(r.detail)}</textarea></label>
+      <label class="f"><span>미션 제목</span><input type="text" data-f="title" maxlength="120" value="${esc(r.title)}" placeholder="${i === 0 ? DEFAULT_LETTER_MISSION : '예: 레퍼런스 콘텐츠 5개 수집하기'}"></label>
+      <label class="f"><span>미션 상세 내용 (선택)</span><textarea data-f="detail" maxlength="1000" style="min-height:56px">${esc(r.detail)}</textarea></label>
       <label class="cbline"><input type="checkbox" data-f="is_public" ${r.is_public ? 'checked' : ''}> 공개</label></div>`).join('');
     $$('#mRows .mrow').forEach((el) => {
       const i = Number(el.dataset.i);
@@ -1088,23 +1162,64 @@ function letterForm(l, after) {
     };
     if (!rec.title) return ($('#lErr').textContent = '레터 제목을 적어 주세요.');
     if (rec.url && !/^https?:\/\//i.test(rec.url)) return ($('#lErr').textContent = '링크는 https:// 로 시작해야 해요.');
-    const ms = rows.filter((r) => r.title.trim());
+    let ms = rows.filter((r) => r.title.trim());
+    // 레터마다 체크 항목이 꼭 하나는 생기게
+    if (!ms.length) ms = [{ ...(rows[0] || {}), title: DEFAULT_LETTER_MISSION, detail: (rows[0] && rows[0].detail) || '', is_public: true }];
     btn.disabled = true;
+    const say = (t) => { btn.textContent = t; };
     try {
       let lid = l && l.id;
-      if (lid) { const { error } = await sb.from('letters').update(rec).eq('id', lid); if (error) throw error; }
-      else { const { data, error } = await sb.from('letters').insert(rec).select('id').single(); if (error) throw error; lid = data.id; }
+      const recNoPub = { ...rec, is_public: lid ? rec.is_public : false }; // 새 레터는 이미지까지 다 올린 뒤 공개
+      if (lid) { const { error } = await sb.from('letters').update(recNoPub).eq('id', lid); if (error) throw error; }
+      else { const { data, error } = await sb.from('letters').insert(recNoPub).select('id').single(); if (error) throw error; lid = data.id; }
+      const out = [];
+      for (let i = 0; i < imgs.length; i++) {
+        const x = imgs[i];
+        if (x.path) { out.push({ path: x.path, w: x.w, h: x.h }); continue; }
+        say(`이미지 올리는 중 ${i + 1}/${imgs.length}`);
+        const { blob, w, h } = await toJpeg(x.file);
+        const path = `${c.slug}/${lid}/${Date.now().toString(36)}-${i + 1}.jpg`;
+        const { error } = await sb.storage.from('letters').upload(path, blob, { contentType: 'image/jpeg', cacheControl: '31536000' });
+        if (error) throw error;
+        out.push({ path, w, h });
+      }
+      say('저장 중…');
+      { const { error } = await sb.from('letters').update({ images: out, is_public: rec.is_public }).eq('id', lid); if (error) throw error; }
+      if (removedImgs.length) await sb.storage.from('letters').remove(removedImgs);
       if (removed.length) { const { error } = await sb.from('missions').delete().in('id', removed); if (error) throw error; }
       for (let i = 0; i < ms.length; i++) {
         const m = { title: ms[i].title.trim(), detail: (ms[i].detail || '').trim() || null, is_public: !!ms[i].is_public, sort_order: (i + 1) * 10 };
         if (ms[i].id) { const { error } = await sb.from('missions').update(m).eq('id', ms[i].id); if (error) throw error; }
         else { const { error } = await sb.from('missions').insert({ ...m, cohort_id: c.id, kind: 'letter', week: rec.week, letter_id: lid }); if (error) throw error; }
       }
-      closeSheet(); toast(l ? '레터를 수정했어요' : '레터를 등록했어요. 참가자 화면에 바로 보여요 💌');
+      closeSheet(); toast(l ? '레터를 수정했어요' : rec.is_public ? '레터를 올렸어요. 참가자 화면에 체크 항목이 생겼어요 💌' : '레터를 비공개로 저장했어요');
       await reloadAll(); after();
-    } catch (err) { $('#lErr').textContent = errMsg(err); btn.disabled = false; }
+    } catch (err) { $('#lErr').textContent = errMsg(err); btn.disabled = false; say('저장'); }
   };
 }
+
+/* ---------------- 레터 카드 보기 ---------------- */
+function imgUrl(path) { return `${CFG.url}/storage/v1/object/public/letters/${path.split('/').map(encodeURIComponent).join('/')}`; }
+function letterThumbs(l) {
+  const im = l.images || [];
+  if (!im.length) return '';
+  return `<button class="lthumbs" data-viewer="${l.id}" aria-label="카드 ${im.length}장 보기">${im.slice(0, 4).map((x) => `<img src="${esc(imgUrl(x.path))}" alt="" loading="lazy">`).join('')}<span class="more">카드 ${im.length}장 보기 ›</span></button>`;
+}
+function openLetterViewer(lid, pid, after) {
+  const l = S.data.letterById[lid];
+  const im = l.images || [];
+  const ms = visibleMissions('letter').filter((m) => m.letter_id === l.id);
+  const sh = openSheet(`<div class="row between"><div><span class="tiny muted">${l.number ? `RE:MATE LETTER #${String(l.number).padStart(2, '0')} · ` : ''}${l.published_on ? mdw(l.published_on) : ''}</span><h3>${esc(l.title)}</h3></div><span class="chip" id="vCount">1/${im.length}</span></div>
+    <div class="viewer" id="viewer">${im.map((x, i) => `<img src="${esc(imgUrl(x.path))}" alt="카드 ${i + 1}" ${x.w ? `width="${x.w}" height="${x.h}"` : ''} loading="${i < 2 ? 'eager' : 'lazy'}">`).join('')}</div>
+    <p class="tiny muted center" style="margin:6px 0 0">옆으로 넘겨 보세요 ›</p>
+    ${ms.length ? `<div class="mrow" style="margin-top:12px"><b class="small">다 읽고 미션을 했다면 체크!</b><ul class="checklist" id="vChecks">${ms.map((m) => pid ? checkItemHtml(m, pid) : `<li class="check readonly"><span class="txt"><b>· ${esc(m.title)}</b></span></li>`).join('')}</ul></div>` : ''}
+    <div class="actions"><button class="btn ghost" data-a="x">닫기</button></div>`, { wide: true });
+  sh.querySelector('[data-a=x]').onclick = closeSheet;
+  const v = $('#viewer');
+  v.addEventListener('scroll', () => { const i = Math.round(v.scrollLeft / v.clientWidth); $('#vCount').textContent = `${Math.min(im.length, i + 1)}/${im.length}`; }, { passive: true });
+  if (pid && S.cohort.status === 'active') bindChecks(sh, pid, after);
+}
+function bindViewers(root, pid, after) { $$('[data-viewer]', root).forEach((b) => (b.onclick = () => openLetterViewer(b.dataset.viewer, pid, after))); }
 
 /* ---- 공지 ---- */
 function adminNotices(body) {
