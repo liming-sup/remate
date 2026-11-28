@@ -609,16 +609,14 @@ function renderBoard() {
   const cw = currentWeek(c);
   let table;
   if (S.boardTab === 'upload') {
-    table = `<table class="board"><thead><tr><th class="nick">닉네임</th>${Array.from({ length: c.weeks }, (_, i) => `<th>${i + 1}주차${i + 1 === cw ? ' ·now' : ''}<br><span style="font-weight:600">${md(weekRange(c, i + 1)[0])}~</span></th>`).join('')}<th>전체</th></tr></thead><tbody>
+    table = `<table class="board"><thead><tr><th class="nick">닉네임</th><th>전체</th>${Array.from({ length: c.weeks }, (_, i) => `<th>${i + 1}주차${i + 1 === cw ? ' ·now' : ''}<br><span style="font-weight:600">${md(weekRange(c, i + 1)[0])}~</span></th>`).join('')}</tr></thead><tbody>
       ${people.map((p) => { const g = prog[p.id]; return `<tr class="${me && me.id === p.id ? 'me' : ''}"><td class="nick"><button data-p="${p.id}">${esc(p.nickname)}</button>${p.completed_confirmed_at ? ' 🏅' : ''}</td>
-        ${g.weeks.map((x) => `<td><span class="cell ${cellCls(x.up, x.upTotal)}">${x.up}/${x.upTotal}</span></td>`).join('')}
-        <td class="total">${g.up}/${r.uploads}</td></tr>`; }).join('')}
+        <td class="total">${g.up}/${r.uploads}</td>${g.weeks.map((x) => `<td><span class="cell ${cellCls(x.up, x.upTotal)}">${x.up}/${x.upTotal}</span></td>`).join('')}</tr>`; }).join('')}
       </tbody></table>`;
   } else {
-    table = letters.length ? `<table class="board"><thead><tr><th class="nick">닉네임</th>${letters.map((l, i) => `<th title="${esc(l.title)}">${l.number ? 'L' + String(l.number).padStart(2, '0') : 'L' + (i + 1)}<br><span style="font-weight:600">${l.week}주차</span></th>`).join('')}<th>전체</th></tr></thead><tbody>
+    table = letters.length ? `<table class="board"><thead><tr><th class="nick">닉네임</th><th>전체</th>${letters.map((l, i) => `<th title="${esc(l.title)}">${l.number ? 'L' + String(l.number).padStart(2, '0') : 'L' + (i + 1)}<br><span style="font-weight:600">${l.week}주차</span></th>`).join('')}</tr></thead><tbody>
       ${people.map((p) => { const g = prog[p.id]; return `<tr class="${me && me.id === p.id ? 'me' : ''}"><td class="nick"><button data-p="${p.id}">${esc(p.nickname)}</button></td>
-        ${letters.map((l) => { const ms = lms.filter((m) => m.letter_id === l.id); const d = doneCount(p.id, ms); return `<td><span class="cell ${cellCls(d, ms.length)}">${ms.length ? `${d}/${ms.length}` : '–'}</span></td>`; }).join('')}
-        <td class="total">${g.lt}/${g.ltTotal} <span class="tiny muted">${pct(g.lt, g.ltTotal)}%</span></td></tr>`; }).join('')}
+        <td class="total">${g.lt}/${g.ltTotal} <span class="tiny muted">${pct(g.lt, g.ltTotal)}%</span></td>${letters.map((l) => { const ms = lms.filter((m) => m.letter_id === l.id); const d = doneCount(p.id, ms); return `<td><span class="cell ${cellCls(d, ms.length)}">${ms.length ? `${d}/${ms.length}` : '–'}</span></td>`; }).join('')}</tr>`; }).join('')}
       </tbody></table>` : '';
   }
   $('#app').innerHTML = `
@@ -784,7 +782,7 @@ function adminStats(body) {
   </div>
   <p class="tiny muted" style="margin:8px 2px 0">모든 숫자는 참가자가 직접 체크한 기록 기준이에요. 실제 업로드 여부는 단톡방 인증으로 확인해 주세요. ${cw === 0 ? '(아직 시작 전이라 1주차 기준으로 보여요)' : cw > c.weeks ? '(운영 기간이 끝났어요)' : `(오늘은 WEEK ${cw})`}</p>
 
-  <div class="sec-title"><h2>주차별 업로드 달성</h2><span class="sub">주 ${c.uploads_per_week}개 다 한 사람 / 평균</span></div>
+  <div class="sec-title"><h2>주차별 업로드 달성</h2><span class="sub">주 ${c.uploads_per_week}개를 다 한 사람 수</span></div>
   <div class="card">${Array.from({ length: c.weeks }, (_, i) => { const n = ps.filter((p) => prog[p.id].weeks[i].up >= c.uploads_per_week).length; return `<div class="ratebar" style="margin:6px 0"><span style="min-width:56px" class="small"><b>WEEK ${i + 1}</b></span><div class="bar thin"><i style="width:${pct(n, ps.length)}%"></i></div><b class="small">${n}명</b></div>`; }).join('')}</div>
 
   <div class="sec-title"><h2>레터별 미션 참여율</h2><span class="sub">레터 안 미션을 모두 한 사람 기준</span></div>
