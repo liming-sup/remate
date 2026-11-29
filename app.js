@@ -559,6 +559,8 @@ function renderHome(me) {
     <div class="stat"><div class="lbl"><span>레터 미션</span><span class="n">${wk.ltTotal ? `${wk.lt}/${wk.ltTotal}개` : '아직 없음'}</span></div><div class="bar brown"><i style="--w:${pct(wk.lt, wk.ltTotal)}%"></i></div></div>
   </div>
 
+  ${crewHtml(pid, w)}
+
   <div class="sec-title"><h2>📸 기본 업로드 미션</h2><span class="sub">이번 주 아무 요일에나 ${c.uploads_per_week}개</span></div>
   <div class="card"><ul class="checklist" id="upList">${ups.map((m) => checkItemHtml(m, pid)).join('')}</ul></div>
 
@@ -584,6 +586,32 @@ function renderHome(me) {
   $('#wNext').onclick = () => { S.viewWeek = Math.min(c.weeks, w + 1); renderHome(me); };
   if (!ro) bindChecks($('#app'), pid, () => renderHome(me));
   bindViewers($('#app'), pid, () => renderHome(me));
+  const more = $('#crewMore');
+  if (more) more.onclick = () => { S.crewOpen = !S.crewOpen; renderHome(me); };
+  $$('#crew [data-p]').forEach((b) => (b.onclick = () => openPersonSheet(b.dataset.p)));
+}
+/* 홈: 다 같이 진행 현황(나 + 다른 리메이트) */
+const CREW_FOLD = 6;
+function crewHtml(pid, w) {
+  const c = S.cohort;
+  const r = rule(c);
+  const people = approvedParticipants().filter((p) => p.nickname);
+  if (!people.length) return '';
+  const rows = people.map((p) => ({ p, g: progressOf(p.id) }));
+  rows.sort((a, b) => (b.p.id === pid) - (a.p.id === pid) || b.g.up - a.g.up || b.g.lt - a.g.lt || a.p.nickname.localeCompare(b.p.nickname, 'ko'));
+  const avg = rows.reduce((n, x) => n + x.g.up, 0) / rows.length;
+  const cands = rows.filter((x) => x.g.candidate || x.p.completed_confirmed_at).length;
+  const shown = S.crewOpen ? rows : rows.slice(0, CREW_FOLD);
+  const line = ({ p, g }) => { const wk = g.weeks[w - 1]; const mine = p.id === pid; return `
+    <li class="${mine ? 'me' : ''}"><div class="lbl"><button data-p="${p.id}">${mine ? '<span class="mebadge">나</span>' : ''}${esc(p.nickname)}${p.completed_confirmed_at ? ' 🏅' : ''}</button>
+      <span class="n">${g.up}/${r.uploads}</span></div>
+      <div class="bar${mine ? '' : ' soft'}"><i style="--w:${pct(g.up, r.uploads)}%"></i></div>
+      <div class="tiny muted">WEEK ${w} 업로드 ${wk.up}/${wk.upTotal}${g.ltTotal ? ` · 레터 미션 ${g.lt}/${g.ltTotal}` : ''}</div></li>`; };
+  return `
+  <div class="sec-title"><h2>👭 다 같이 진행 중</h2><span class="sub">${rows.length}명 · 평균 업로드 ${Math.round(avg * 10) / 10}개${cands ? ` · 완주 후보 ${cands}명` : ''}</span></div>
+  <div class="card"><ul class="crew" id="crew">${shown.map(line).join('')}</ul>
+    ${rows.length > CREW_FOLD ? `<button class="linkbtn" id="crewMore" style="margin-top:8px">${S.crewOpen ? '접기 ▲' : `전체 ${rows.length}명 보기 ▼`}</button>` : ''}
+    <div class="row between" style="margin-top:8px"><span class="tiny muted">스스로 체크한 기록이에요. 이름을 누르면 주차별로 볼 수 있어요.</span><a class="tiny" href="#/board" style="color:var(--pink-d);font-weight:700;white-space:nowrap">현황판 ›</a></div></div>`;
 }
 function daysBetween(a, b) {
   const p = (s) => { const [y, m, d] = s.split('-').map(Number); return Date.UTC(y, m - 1, d); };
@@ -1212,13 +1240,31 @@ function openLetterViewer(lid, pid, after) {
   const im = l.images || [];
   const ms = visibleMissions('letter').filter((m) => m.letter_id === l.id);
   const sh = openSheet(`<div class="row between"><div><span class="tiny muted">${l.number ? `RE:MATE LETTER #${String(l.number).padStart(2, '0')} · ` : ''}${l.published_on ? mdw(l.published_on) : ''}</span><h3>${esc(l.title)}</h3></div><span class="chip" id="vCount">1/${im.length}</span></div>
-    <div class="viewer" id="viewer">${im.map((x, i) => `<img src="${esc(imgUrl(x.path))}" alt="카드 ${i + 1}" ${x.w ? `width="${x.w}" height="${x.h}"` : ''} loading="${i < 2 ? 'eager' : 'lazy'}">`).join('')}</div>
-    <p class="tiny muted center" style="margin:6px 0 0">옆으로 넘겨 보세요 ›</p>
+    <div class="viewwrap"><div class="viewer" id="viewer">${im.map((x, i) => `<img src="${esc(imgUrl(x.path))}" alt="카드 ${i + 1}" ${x.w ? `width="${x.w}" height="${x.h}"` : ''} loading="${i < 2 ? 'eager' : 'lazy'}">`).join('')}</div>
+      ${im.length > 1 ? '<button class="varrow prev" id="vPrev" aria-label="이전 카드">‹</button><button class="varrow next" id="vNext" aria-label="다음 카드">›</button>' : ''}</div>
+    <p class="tiny muted center" style="margin:6px 0 0">${im.length > 1 ? '옆으로 넘기거나 ‹ › 를 눌러 보세요' : ''}</p>
     ${ms.length ? `<div class="mrow" style="margin-top:12px"><b class="small">다 읽고 미션을 했다면 체크!</b><ul class="checklist" id="vChecks">${ms.map((m) => pid ? checkItemHtml(m, pid) : `<li class="check readonly"><span class="txt"><b>· ${esc(m.title)}</b></span></li>`).join('')}</ul></div>` : ''}
     <div class="actions"><button class="btn ghost" data-a="x">닫기</button></div>`, { wide: true });
   sh.querySelector('[data-a=x]').onclick = closeSheet;
   const v = $('#viewer');
-  v.addEventListener('scroll', () => { const i = Math.round(v.scrollLeft / v.clientWidth); $('#vCount').textContent = `${Math.min(im.length, i + 1)}/${im.length}`; }, { passive: true });
+  const step = () => v.clientWidth + 10;
+  const cur = () => Math.max(0, Math.min(im.length - 1, Math.round(v.scrollLeft / step())));
+  const go = (d) => v.scrollTo({ left: (cur() + d) * step(), behavior: 'smooth' });
+  const upd = () => {
+    const i = cur();
+    $('#vCount').textContent = `${i + 1}/${im.length}`;
+    const pv = $('#vPrev'), nx = $('#vNext');
+    if (pv) pv.disabled = i <= 0;
+    if (nx) nx.disabled = i >= im.length - 1;
+  };
+  v.addEventListener('scroll', upd, { passive: true });
+  if ($('#vPrev')) { $('#vPrev').onclick = () => go(-1); $('#vNext').onclick = () => go(1); }
+  const onKey = (e) => {
+    if (!document.body.contains(v)) return document.removeEventListener('keydown', onKey);
+    if (e.key === 'ArrowLeft') { e.preventDefault(); go(-1); } else if (e.key === 'ArrowRight') { e.preventDefault(); go(1); }
+  };
+  document.addEventListener('keydown', onKey);
+  upd();
   if (pid && S.cohort.status === 'active') bindChecks(sh, pid, after);
 }
 function bindViewers(root, pid, after) { $$('[data-viewer]', root).forEach((b) => (b.onclick = () => openLetterViewer(b.dataset.viewer, pid, after))); }
