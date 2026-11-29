@@ -276,3 +276,5 @@ table.board .nick button{all:unset;cursor:pointer;color:var(--ink);text-decorati
 .crew .bar{margin-bottom:4px}
 .crew .bar.soft > i{background:#F9C3C8}
 .mebadge{display:inline-block;background:var(--pink);color:#fff;font-size:11px;font-weight:800;border-radius:999px;padding:1px 7px;margin-right:6px;vertical-align:1px}
+@media (min-width:700px){.viewer img{max-height:calc(100vh - 260px);object-fit:contain}}
+.varrow:focus{outline:none}.varrow:focus-visible{outline:2px solid var(--pink-d)}
