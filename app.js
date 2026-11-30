@@ -302,6 +302,7 @@ async function renderInner() {
   if (path.startsWith('admin') && params.get('a') && !(await adminEnter(params.get('a')))) return;
 
   renderNav(path);
+  if (path === 'guide') { if (canSee() && !S.data) await loadCohortData(); return renderGuide(); }
   if (!S.cohort || !canSee()) return renderIntro();
   if (!S.data) await loadCohortData();
   if (path === '' || path === 'home') {
@@ -367,6 +368,7 @@ function renderIntro() {
     ${c ? `<p class="period">${dotDate(c.start_date)} ~ ${dotDate(cohortEnd(c))} · ${c.weeks}주</p>` : ''}
     <img src="${IMG('liming_basic')}" alt="리밍 캐릭터">
   </section>
+  <div style="margin-top:14px">${helpCardsHtml({ only: 'guide' })}</div>
   ${it.missions.length ? `<div class="sec-title"><h2>미션</h2></div>
   <div class="card"><ul class="steps">${it.missions.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>
   ${it.note ? `<p class="small muted" style="margin:8px 0 0">💡 ${esc(it.note)}</p>` : ''}</div>` : ''}
@@ -384,6 +386,7 @@ function renderWho() {
   const cur = myPid();
   const ro = S.cohort.status !== 'active';
   $('#app').innerHTML = `
+  ${helpCardsHtml({ only: 'guide' })}
   <div class="card" style="margin-top:6px">
     <div class="center"><img class="peek" src="${IMG('liming_hands')}" alt=""></div>
     <h1 class="h-cute center" style="font-size:23px;margin-top:6px">내 닉네임을 골라 주세요 💗</h1>
@@ -546,8 +549,9 @@ function renderHome(me) {
 
   $('#app').innerHTML = `
   ${ro ? '<div class="notecard" style="margin-bottom:12px">📌 운영이 끝나 읽기 전용이에요. 기록은 그대로 남아 있어요.</div>' : ''}
-  ${noticesHtml()}
   <div class="hello"><img src="${IMG('liming_basic')}" alt=""><div><h1>안녕하세요, 리메이트 ${esc(me.nickname)}님! 💗</h1><p>${esc(c.name)} · ${md(c.start_date)}~${md(cohortEnd(c))} · <a href="#/who" class="small" style="color:var(--mute)">내가 아니에요</a></p></div></div>
+  ${helpCardsHtml()}
+  ${noticesHtml()}
 
   <div class="card">
     <div class="weekbar">
@@ -581,7 +585,7 @@ function renderHome(me) {
   </div>
   <p class="tiny muted center" style="margin-top:16px">체크는 스스로 하는 기록이에요. 인증은 단톡방에서 해 주세요.</p>`;
   requestAnimationFrame(() => $$('.bar > i').forEach((i) => (i.style.width = i.style.getPropertyValue('--w'))));
-  bindNotices();
+  bindNotices(); bindHelpCards();
   $('#wPrev').onclick = () => { S.viewWeek = Math.max(1, w - 1); renderHome(me); };
   $('#wNext').onclick = () => { S.viewWeek = Math.min(c.weeks, w + 1); renderHome(me); };
   if (!ro) bindChecks($('#app'), pid, () => renderHome(me));
@@ -655,6 +659,7 @@ function renderBoard() {
       </tbody></table>` : '';
   }
   $('#app').innerHTML = `
+  ${helpCardsHtml()}
   <div class="sec-title" style="margin-top:6px"><h2>👀 전체 리메이트 현황</h2><span class="sub">${people.length}명 참여 중</span></div>
   <div class="tabs"><button data-tab="upload" class="${S.boardTab === 'upload' ? 'on' : ''}">기본 업로드</button><button data-tab="letter" class="${S.boardTab === 'letter' ? 'on' : ''}">레터 미션</button></div>
   <div class="row between" style="margin-bottom:8px"><span class="small muted">닉네임을 누르면 주차별 현황을 볼 수 있어요.</span>
@@ -663,6 +668,7 @@ function renderBoard() {
     : '<div class="empty">아직 닉네임을 정한 참가자가 없어요.</div>'}
   <div class="legend"><span><span class="cell cf">2/2</span> 달성</span><span><span class="cell cp">1/2</span> 진행 중</span><span><span class="cell c0">0/2</span> 아직</span>${S.boardTab === 'upload' ? '<span>🏅 완주 확정</span>' : ''}</div>
   <p class="tiny muted" style="margin-top:12px">참가자가 직접 체크한 기록이에요. 다른 리메이트의 기록은 볼 수만 있어요.</p>`;
+  bindHelpCards();
   $$('[data-tab]').forEach((b) => (b.onclick = () => { S.boardTab = b.dataset.tab; renderBoard(); }));
   $('#sortSel').onchange = (e) => { S.boardSort = e.target.value; renderBoard(); };
   $$('[data-p]').forEach((b) => (b.onclick = () => openPersonSheet(b.dataset.p)));
@@ -1226,6 +1232,275 @@ function letterForm(l, after) {
   };
 }
 
+/* ---------------- 도움말 카드 + 첫 셋팅 가이드 ---------------- */
+function topicsUrl() { const u = S.cohort && S.cohort.intro && S.cohort.intro.topics_url; return u && /^https?:\/\//i.test(u) ? u : ''; }
+/* 현황판 맨 위 도움말 카드 3개. opt.only = 'guide' 이면 초보 가이드 카드만 */
+function helpCardsHtml(opt = {}) {
+  const main = `<a class="helpcard main" href="#/guide">
+      <span class="t"><span class="chip">첫 셋팅 가이드</span>
+        <b class="h-cute">🐣 인스타가 처음이라면?</b>
+        <small>계정 만드는 것부터 막막하다면 여기부터 시작해보세요.<br><strong>팔로워 0명도 괜찮아요!</strong> 계정 생성부터 첫 콘텐츠 준비까지 하나씩 알려드릴게요.</small>
+        <span class="btn sm">첫 셋팅 가이드 보기 →</span></span>
+      <img src="${IMG('liming_hands')}" alt="">
+    </a>`;
+  if (opt.only === 'guide' || !canSee()) return `<div class="helpcards">${main}</div>`;
+  const tu = topicsUrl();
+  const topics = tu
+    ? `<a class="helpcard" href="${esc(tu)}" target="_blank" rel="noopener"><span class="ic">💡</span><span class="t"><b>뭘 올려야 할지 모르겠다면?</b><small>웨딩·신혼 콘텐츠 아이디어가 필요할 때</small><span class="go">콘텐츠 주제 모음집 ↗</span></span></a>`
+    : `<button type="button" class="helpcard" id="hcTopics"><span class="ic">💡</span><span class="t"><b>뭘 올려야 할지 모르겠다면?</b><small>웨딩·신혼 콘텐츠 아이디어가 필요할 때</small><span class="go mute">콘텐츠 주제 모음집 · 곧 공유돼요</span></span></button>`;
+  return `<div class="helpcards">${main}<div class="sub2">${topics}
+    <a class="helpcard" href="#/letters"><span class="ic">💌</span><span class="t"><b>어떻게 만들어야 할지 모르겠다면?</b><small>기획·AI·캡컷 실전 팁이 필요할 때</small><span class="go">RE:MATE LETTER →</span></span></a></div></div>`;
+}
+function bindHelpCards(root = document) {
+  const t = $('#hcTopics', root);
+  if (t) t.onclick = () => toast('콘텐츠 주제 모음집은 단톡방에서 곧 공유해 드릴게요 💡');
+}
+
+const GUIDE_STEPS = [['g1', '계정 만들기'], ['g2', '방향 잡기'], ['g3', '프로필 세팅'], ['g4', '계정 설정'], ['g5', '탐색 피드'], ['g6', '레퍼런스 저장'], ['g7', '첫 콘텐츠'], ['gc', '체크리스트']];
+const GUIDE_PRACTICE = ['관심 있는 주제 검색하기', '정말 마음에 드는 게시물에 좋아요 누르기', '공감되는 콘텐츠에 댓글 남기기', '참고하고 싶은 릴스 저장하기', '친구에게 보여주고 싶은 콘텐츠 공유하기', '벤치마킹하고 싶은 계정 팔로우하기'];
+const GUIDE_CHECKS = ['인스타그램 계정 만들기', '닉네임과 인스타 아이디 정하기', '메인 콘텐츠 주제 생각해보기', '내가 말하고 싶은 타깃 한 명 생각해보기', '프로필 사진 세팅하기', '프로필 소개글 작성하기', '공개 계정 및 크리에이터 계정 설정하기', '참고하고 싶은 계정 3~5개 찾아보기', '레퍼런스 콘텐츠 5개 이상 저장해보기', '사진첩에 ‘인스타 소스’ 폴더 만들기', '단톡방 닉네임을 ‘닉네임@인스타아이디’ 형식으로 변경하기', '리메이트 현황판에 동일한 닉네임으로 등록하기'];
+/* 가이드 체크는 이 기기에만 저장(운영 데이터와 무관) */
+function guideKey() { return 'remate-guide-' + (S.cohort ? S.cohort.slug : 'x'); }
+function guideDone() { try { return new Set(JSON.parse(LS.get(guideKey()) || '[]')); } catch { return new Set(); } }
+function guideCheckList(prefix, items) {
+  const done = guideDone();
+  return `<ul class="checklist gchecks">${items.map((t, i) => { const id = prefix + i; return `<li class="check ${done.has(id) ? 'done' : ''}" data-g="${id}" role="button" tabindex="0" aria-pressed="${done.has(id)}"><span class="box">${CHECK_SVG}</span><span class="txt"><b>${t}</b></span></li>`; }).join('')}</ul>`;
+}
+
+function renderGuide() {
+  const c = S.cohort;
+  const sd = c ? md(c.start_date) : '12/7';
+  const back = canSee() ? (myParticipant() ? '#/home' : '#/who') : '#/';
+  const ex = (t) => `<span class="ex">${t}</span>`;
+  const tags = (arr) => `<div class="gtags">${arr.map((t) => `<span>${t}</span>`).join('')}</div>`;
+  const step = (id, n, title, body) => `<section class="gstep" id="${id}"><span class="no">STEP ${n}</span><h2>${title}</h2>${body}</section>`;
+
+  $('#app').innerHTML = `<div class="guide">
+  <a class="linkbtn gback" href="${back}">‹ ${canSee() ? '현황판으로' : '처음으로'}</a>
+  <section class="hero ghero">
+    <span class="eyebrow">첫 셋팅 가이드</span>
+    <h1>🌱 인스타가 처음이라면?</h1>
+    <img src="${IMG('liming_hands')}" alt="리밍 캐릭터">
+  </section>
+  <div class="gintro">
+    <p>인스타그램 계정을 어떻게 만들어야 할지,<br>뭘 올려야 할지 막막하신가요?</p>
+    <p>괜찮아요! <strong>팔로워 0명부터 시작하셔도 됩니다.</strong></p>
+    <p>리메이트를 시작하기 전, 아래 내용을 하나씩 따라 하면서<br>내 계정을 가볍게 준비해봐요 🤍</p>
+    <p>처음부터 완벽하게 세팅할 필요는 없어요.<br>직접 운영하다 보면 내가 어떤 콘텐츠를 좋아하고, 어떤 방식이 잘 맞는지 조금씩 보이기 시작하거든요 :)</p>
+    <div class="notecard">📅 <b>${sd} 챌린지 START 전까지 STEP 01~07을 가볍게 준비해보세요!</b></div>
+  </div>
+
+  <nav class="gnav" aria-label="가이드 목차">${GUIDE_STEPS.map(([id, t], i) => `<button type="button" data-jump="${id}">${id === 'gc' ? '✅' : String(i + 1).padStart(2, '0')} ${t}</button>`).join('')}</nav>
+
+  ${step('g1', '01', '인스타 계정 만들기', `
+    <p>기존에 사용하던 개인 계정보다는<br><strong>콘텐츠 운영을 위한 새로운 부계정</strong>을 만드는 것을 추천드려요!</p>
+    <p>이미 웨딩이나 신혼 계정을 운영하고 계신 분들은<br>기존 계정을 그대로 사용하셔도 됩니다.</p>
+    <p>새로운 계정을 만들면</p>
+    <ul class="gdots"><li>개인적인 일상과 콘텐츠를 구분하기 좋고</li><li>지인들의 시선을 덜 의식할 수 있고</li><li>내가 관심 있는 주제의 콘텐츠를 모아보기에도 편해요.</li></ul>
+
+    <div class="card pink gtip">
+      <h3>💡 인스타 이름 짓는 TIP</h3>
+      <p>어려운 영어 이름보다는 <strong>한글로 부르기 쉬운 2~3글자 닉네임</strong>을 추천드려요.<br>앞으로 댓글이나 DM에서 다른 사람들이 나를 부르게 될 이름이기도 하니까요!</p>
+    </div>
+
+    <h3>① 부르기 쉬운 이름으로 만들기</h3>
+    ${tags(['리밍', '하니', '모모', '소이', '말랑', '보리', '나나'])}
+    <p>누군가 댓글에서</p>
+    <p class="gquote">“리밍님 이거 어디예요?”</p>
+    <p>라고 불렀을 때 자연스러운 이름이면 좋아요.</p>
+
+    <h3>② 발음이 통통 튀는 이름으로 만들기</h3>
+    ${tags(['꾸니', '꿀떡', '뽀니', '쫑이', '뚜비', '꼬미', '또리', '콩떡', '뽀짝'])}
+    <p>ㄲ, ㄸ, ㅃ, ㅉ처럼 된소리가 들어간 이름은<br>소리가 또렷해서 짧아도 기억에 남기 쉬운 편이에요.</p>
+    <p>꼭 센 발음이어야 하는 것은 아니고, <strong>한 번 들었을 때 기억하기 쉽고, 실제로 부르기 편한가?</strong>를 기준으로 생각해보면 됩니다.</p>
+
+    <h3>③ 나만의 이야기를 담아 만들기</h3>
+    <ul class="gdots"><li>커플의 이름이나 성씨 조합하기</li><li>평소 불리는 애칭 활용하기</li><li>좋아하는 음식이나 사물에서 가져오기</li><li>우리 부부만의 에피소드에서 이름 만들기</li><li>내 성격이나 특징에서 가져오기</li></ul>
+    <p>나중에 누군가</p>
+    <p class="gquote">“닉네임은 왜 그렇게 지었어요?”</p>
+    <p>라고 물었을 때 들려줄 이야기가 있다면 더 좋아요.</p>
+
+    <h3>④ 오래 써도 어색하지 않은 이름 만들기</h3>
+    <p>웨딩 계정으로 시작하더라도 결혼 이후에는</p>
+    <p class="gflow">웨딩 → 신혼 → 리빙 → 여행 → 재테크 → 일상</p>
+    <p>등으로 콘텐츠가 확장될 수 있어요.</p>
+    <p>닉네임 자체를 너무 ${ex('예신')}에 한정하기보다는<br><strong>닉네임은 자유롭게 정하고, 계정 주제는 프로필 이름에 붙이는 방식</strong>을 추천해요.</p>
+    <div class="gex">${ex('리밍 | 웨딩 · 신혼')}${ex('꾸니 | 신혼집 꾸미기')}${ex('콩떡부부 | 결혼준비 · 신혼일상')}</div>
+
+    <h3>📌 사용자 이름과 프로필 이름은 달라요</h3>
+    <div class="idcmp">
+      <div class="idbox"><small>사용자 이름 (ID)</small><b>@wedding_liming</b><span>짧고 기억하기 쉽게</span></div>
+      <div class="idbox"><small>프로필 이름</small><b>리밍 | 웨딩 · 신혼</b><span>한글로 읽기 쉽게</span></div>
+    </div>
+    <p class="small muted">아이디는 되도록 짧고 기억하기 쉽게, 프로필 이름은 한글로 읽기 쉽게 만들어주세요!</p>`)}
+
+  ${step('g2', '02', '내 계정의 방향 정하기', `
+    <p>계정을 만들었다면 이제 <strong>“나는 여기서 어떤 이야기를 할까?”</strong>를 생각해볼 차례예요.</p>
+    <p>처음부터 전문적인 지식이 있어야 하는 건 아니에요.<br>내가 지금 직접 경험하고 있는 <strong>결혼준비와 신혼생활 자체가 이미 좋은 콘텐츠 소재</strong>가 될 수 있습니다.</p>
+
+    <h3>① 나는 어떤 이야기를 하고 싶나요?</h3>
+    <div class="gcats">
+      <div><b>💍 웨딩</b><small>결혼준비 과정 / 웨딩홀 / 스드메 / 결혼 비용</small></div>
+      <div><b>🏠 신혼</b><small>신혼집 / 인테리어 / 혼수 / 살림템</small></div>
+      <div><b>💸 재테크</b><small>결혼 예산 / 신혼부부 가계부 / 절약</small></div>
+      <div><b>🍳 일상</b><small>신혼 밥상 / 부부 일상 / 데이트</small></div>
+    </div>
+    <p>처음에는 욕심내서 이것저것 다 넣기보다 <strong>메인 주제 1개 + 서브 주제 1~2개</strong> 정도만 생각해보세요.<br>운영하면서 얼마든지 달라져도 괜찮아요!</p>
+
+    <h3>② 내 콘텐츠를 누가 봤으면 좋겠나요?</h3>
+    <p>가장 쉽게 생각하는 방법은 <span class="gbig">‘과거의 나’</span>를 떠올려보는 거예요.</p>
+    <ul class="gdots"><li>웨딩홀을 어디서부터 알아봐야 할지 막막했던 나</li><li>스드메 견적이 적정한지 궁금했던 나</li><li>결혼준비 비용이 얼마나 들지 몰랐던 나</li><li>신혼집에 어떤 가전을 사야 할지 고민했던 나</li></ul>
+    <p>내가 한 번 고민했던 건 지금 누군가도 똑같이 고민하고 있을 가능성이 높아요.</p>
+
+    <h3>③ 내 계정을 한 문장으로 설명해보세요!</h3>
+    <div class="fillbox">
+      <p>나는 <span class="blank"></span>한 사람들에게<br><span class="blank"></span>한 이야기를 전하는 계정을 운영할 거예요.</p>
+      <p class="small"><span class="chip brown">예시</span> 결혼준비가 막막한 예비신부들에게<br>현실적인 웨딩 비용과 준비 꿀팁을 알려주는 계정</p>
+    </div>
+    <p>지금 바로 완벽하게 정하지 못해도 괜찮아요.<br><strong>4주 동안 콘텐츠를 만들면서 내 방향을 찾아가는 것도 리메이트의 과정이에요.</strong></p>`)}
+
+  ${step('g3', '03', '프로필 세팅하기', `
+    <p>내 콘텐츠를 보고 프로필까지 찾아온 사람이</p>
+    <p class="gquote">“누구지?” “어떤 계정이지?” “팔로우하면 뭘 볼 수 있지?”</p>
+    <p>를 빠르게 이해할 수 있도록 프로필을 정리해주세요.</p>
+
+    <h3>① 프로필 사진</h3>
+    <p>작은 화면에서도 잘 알아볼 수 있는 사진을 추천드려요.</p>
+    ${tags(['밝고 선명한 얼굴 사진', '커플 사진', '나를 표현하는 캐릭터나 일러스트', '심플한 로고'])}
+    <p>얼굴 공개는 필수가 아니에요.<br>내가 꾸준히 운영할 수 있는 <strong>부담되지 않는 방식</strong>으로 시작해주세요.</p>
+
+    <h3>② 프로필 이름</h3>
+    <p>닉네임 옆에 내 계정의 주제를 넣어주세요.</p>
+    <div class="gex">${ex('하니 | 재테크 · 결혼준비')}${ex('꾸니 | 신혼살림 · 결혼준비')}${ex('말랑부부 | 신혼집 · 리빙')}</div>
+    <p>처음 방문한 사람도 어떤 콘텐츠를 볼 수 있는 계정인지 쉽게 알 수 있어요.</p>
+
+    <h3>③ 소개글 3줄 써보기</h3>
+    <ol class="steps gbio">
+      <li><b>나는 어떤 사람인지</b>${ex('웨딩홀 10곳 돌아본 극J 예신')}</li>
+      <li><b>이 계정에서 무엇을 얻을 수 있는지</b>${ex('직접 비교한 결혼준비 정보 기록해요')}</li>
+      <li><b>다음 행동</b>${ex('결혼준비 꿀팁 같이 모아봐요 ♡')}</li>
+    </ol>
+    <p>아직 보여줄 링크나 자료가 없다면 세 번째 줄은 생략해도 괜찮아요.</p>
+    <div class="notecard">💌 프로필 세팅은 이후 RE:MATE LETTER에서도 더 자세하게 다룰 예정입니다!</div>`)}
+
+  ${step('g4', '04', '공개 계정 + 프로페셔널 계정 설정하기', `
+    <p>콘텐츠를 더 많은 사람에게 보여주고 싶다면 <strong>공개 계정</strong>으로 운영하는 것을 추천드려요.</p>
+    <p>추가로 일반 개인 계정을</p>
+    <p class="gflow">프로페셔널 계정 → 크리에이터</p>
+    <p>로 전환해두면 좋아요. 크리에이터 계정에서는 콘텐츠를 올린 후 이런 데이터를 확인할 수 있어요.</p>
+    ${tags(['조회수와 도달', '팔로워 변화', '좋아요', '댓글', '저장', '공유'])}
+    <p>이런 통계 정보를 인스타그램에서는 <strong>인사이트(Insights)</strong>라고 불러요.</p>
+    <div class="card pink gtip"><p>챌린지 기간 동안 <strong>“무슨 콘텐츠가 반응이 좋았지?”</strong>를 함께 살펴볼 예정이니 미리 설정해주세요.</p></div>
+    <p class="tiny muted">인스타그램 메뉴 이름과 위치는 앱 업데이트에 따라 달라질 수 있어요. 설정 메뉴에서 ‘계정 유형’이나 ‘프로페셔널’ 관련 항목을 찾아보세요.</p>`)}
+
+  ${step('g5', '05', '내 탐색 피드 세팅하기', `
+    <p class="gsub">내 콘텐츠 노출을 조작하는 것이 아니라,<br>내가 좋은 레퍼런스를 많이 볼 수 있는 환경을 만드는 과정이에요.</p>
+    <p>새로 만든 계정이라면 처음에는 내가 원하는 콘텐츠가 탐색 탭이나 릴스에 잘 안 뜰 수 있어요.<br>앞으로 참고하고 싶은 콘텐츠를 적극적으로 찾아보세요.</p>
+    <h3>웨딩 계정이라면</h3>
+    ${tags(['웨딩홀', '결혼준비', '드레스투어', '상견례', '예신'])}
+    <h3>신혼 계정이라면</h3>
+    ${tags(['신혼집', '살림', '리빙', '혼수', '신혼부부'])}
+    <h3>이렇게 해보세요!</h3>
+    ${guideCheckList('p', GUIDE_PRACTICE)}
+    <p>이렇게 사용하다 보면 내 탐색 탭과 릴스 추천에도 관심 있는 주제의 콘텐츠가 점점 많아질 수 있어요.</p>
+    <p><strong>내가 콘텐츠를 만들 때 자연스럽게 레퍼런스를 많이 접할 수 있는 환경을 만드는 것</strong>이 목적이에요.</p>
+    <div class="card peach gtip">
+      <h3>⚠️ 이것만 기억해주세요</h3>
+      <p><strong>내가 보는 피드를 세팅하는 것과 내 콘텐츠가 많은 사람에게 노출되는 것은 별개의 이야기예요!</strong></p>
+      <p>억지로 좋아요나 댓글을 반복하지 말고 정말 관심 있는 콘텐츠에 자연스럽게 반응해주세요.</p>
+      <p>리메이트에 참여하고 있는 다른 분들의 계정도 구경해보고, 콘텐츠가 궁금하거나 마음이 맞는 분들과 자연스럽게 팔로우하며 소통해도 좋아요 🤍</p>
+    </div>`)}
+
+  ${step('g6', '06', '나만의 레퍼런스 폴더 만들기', `
+    <p>좋은 콘텐츠를 발견하고 <strong>“나중에 참고해야지!”</strong> 하고 그냥 저장만 해두면<br>막상 필요할 때 못 찾는 경우가 정말 많아요.</p>
+    <p>Instagram 저장 컬렉션 기능을 활용해서 주제별로 폴더를 만들어보세요.</p>
+    <h3>추천 폴더</h3>
+    <div class="gcats folders">
+      <div><b>🎬 따라 해보고 싶은 릴스</b></div>
+      <div><b>💬 첫 문장·후킹이 좋은 콘텐츠</b></div>
+      <div><b>🎨 예쁜 폰트·편집</b></div>
+      <div><b>💍 웨딩 콘텐츠 아이디어</b></div>
+      <div><b>🏠 신혼 콘텐츠 아이디어</b></div>
+    </div>
+    <p>처음부터 수십 개를 모을 필요는 없어요.</p>
+    <p><strong>참고하고 싶은 계정 3~5개 + 저장하고 싶은 콘텐츠 5개</strong> 정도부터 시작해보세요.</p>
+    <h3>중요한 것!</h3>
+    <div class="vs">
+      <div class="bad"><span class="mk">❌</span><div><b>레퍼런스 = 그대로 따라 만들기</b></div></div>
+      <div class="good"><span class="mk">⭕</span><div><b>좋은 후킹, 구성, 편집 방식을 참고해서<br>내 경험과 내 이야기로 다시 만들기</b></div></div>
+    </div>`)}
+
+  ${step('g7', '07', '첫 콘텐츠 후보 생각해보기', `
+    <p>아직 콘텐츠를 어떻게 만드는지 모르셔도 괜찮아요.<br>지금은 <strong>“내가 올릴 수 있는 이야기가 뭐가 있지?”</strong> 정도만 생각해보면 충분해요.</p>
+    <ul class="gdots"><li>결혼준비하면서 가장 놀랐던 비용이나 문화</li><li>웨딩홀 고르면서 중요했던 기준</li><li>내가 산 혼수 중 가장 만족하는 제품</li><li>신혼집 Before &amp; After</li><li>결혼준비 전에 알았으면 좋았을 것</li><li>내가 직접 해보고 후회한 것</li><li>결혼준비하며 돈 아낀 방법</li></ul>
+    <p>사진첩도 한번 쭉 구경해보세요.<br>이미 찍어둔 사진과 영상 속에 콘텐츠 소재가 생각보다 많이 숨어 있을 수 있어요.</p>
+    <div class="card pink gtip">
+      <h3>💡 오늘부터 영상 소스도 조금씩 모아보세요!</h3>
+      ${tags(['웨딩홀 보러 가는 길', '카페에서 결혼준비 하는 모습', '계약서 보는 손', '드레스 구경하는 모습', '쇼핑하는 모습', '신혼집 정리하는 모습', '남편·아내와 걷는 모습', '평범한 하루'])}
+      <p>완성된 콘텐츠를 찍으려고 애쓰기보다 <strong>일상을 3~5초씩 짧게 기록</strong>해두세요.</p>
+      <p>사진첩에 ${ex('인스타 소스')} 폴더를 하나 만들어두는 것도 추천해요.</p>
+    </div>
+    <p><strong>첫 콘텐츠는 챌린지가 시작된 후 같이 만들어봅시다 :)</strong></p>`)}
+
+  <section class="gstep" id="gc">
+    <span class="no">CHECK</span><h2>✅ 챌린지 시작 전 체크리스트</h2>
+    <div class="notecard">📅 <b>${sd} START 전까지 준비해주세요!</b></div>
+    <div class="card" style="margin-top:12px">
+      <div class="stat"><div class="lbl"><span>준비 완료</span><span class="n" id="gcCount"></span></div><div class="bar"><i id="gcBar"></i></div></div>
+      ${guideCheckList('c', GUIDE_CHECKS)}
+    </div>
+    <p class="tiny muted">이 체크는 이 휴대폰(브라우저)에만 저장돼요. 다른 사람에게 보이거나 현황판 기록에 들어가지 않아요.</p>
+  </section>
+
+  <section class="gend">
+    <h2>🤍 처음 시작하는 리메이트에게</h2>
+    <p>처음부터 모든 걸 잘할 필요는 없어요.</p>
+    <p>다른 사람의 계정을 보다 보면</p>
+    <p class="gquote">“왜 저 사람은 벌써 잘하지?”<br>“왜 내 영상만 반응이 없지?”</p>
+    <p>라는 생각이 들 때도 분명 있을 거예요.</p>
+    <p>하지만 계정을 시작한 시점도 다르고, 지금까지 만들어본 콘텐츠의 개수도 모두 달라요.</p>
+    <p><strong>4주 동안 인스타의 모든 것을 완벽하게 배우는 게 이번 챌린지의 목표는 아닙니다.</strong></p>
+    <p>이번 리메이트의 첫 번째 목표는</p>
+    <p class="gthree"><strong>직접 기획해보고<br>직접 만들어보고<br>직접 올려보는 것.</strong></p>
+    <p>처음 만든 콘텐츠가 마음에 안 들어도 괜찮아요. 몇 편을 만들다 보면</p>
+    <p class="gquote soft">“나는 이런 주제가 잘 맞는구나.”<br>“이런 편집은 내가 좋아하는구나.”<br>“사람들은 이런 이야기에 반응하는구나.”</p>
+    <p>조금씩 보이기 시작할 거예요.</p>
+    <p>뒤처진다고 느껴져도 <strong>‘왜 나만 안 되지?’ 하고 멈추지만 마세요.</strong><br>속도가 조금 달라도 괜찮습니다.</p>
+    <p><strong>4주 동안 포기하지 않고 계속 만들어보는 것.</strong><br>그 과정에서 분명 나만의 색깔과 계정의 방향이 조금씩 생길 거예요.</p>
+    <p class="gfinal h-cute">완벽하게 시작하려고 하지 말고,<br>일단 시작하고 같이 만들어봐요 🤍</p>
+    <img src="${IMG('liming_basic')}" alt="">
+    <div class="row" style="justify-content:center;margin-top:14px">
+      <a class="btn" href="${back}">${canSee() ? '현황판으로 돌아가기' : '처음으로'}</a>
+      ${canSee() ? '<a class="btn ghost" href="#/letters">💌 RE:MATE LETTER</a>' : ''}
+    </div>
+  </section>
+  </div>`;
+
+  $$('[data-jump]').forEach((b) => (b.onclick = () => { const t = document.getElementById(b.dataset.jump); if (t) t.scrollIntoView({ behavior: 'smooth', block: 'start' }); }));
+  const upd = () => {
+    const d = guideDone();
+    const n = GUIDE_CHECKS.filter((_, i) => d.has('c' + i)).length;
+    $('#gcCount').textContent = `${n}/${GUIDE_CHECKS.length}`;
+    $('#gcBar').style.width = pct(n, GUIDE_CHECKS.length) + '%';
+  };
+  const toggle = (el) => {
+    const d = guideDone();
+    const id = el.dataset.g;
+    if (d.has(id)) d.delete(id); else d.add(id);
+    LS.set(guideKey(), JSON.stringify([...d]));
+    const on = d.has(id);
+    el.classList.toggle('done', on); el.setAttribute('aria-pressed', on);
+    if (on) { el.classList.remove('pop'); void el.offsetWidth; el.classList.add('pop'); }
+    upd();
+    if (on && id[0] === 'c' && GUIDE_CHECKS.every((_, i) => d.has('c' + i))) toast(`준비 완료! ${sd}에 같이 시작해요 🎉`, { img: 'liming_award' });
+  };
+  $$('[data-g]').forEach((el) => {
+    el.onclick = () => toggle(el);
+    el.onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggle(el); } };
+  });
+  requestAnimationFrame(upd);
+}
+
 /* ---------------- 레터 카드 보기 ---------------- */
 function imgUrl(path) { return `${CFG.url}/storage/v1/object/public/letters/${path.split('/').map(encodeURIComponent).join('/')}`; }
 function letterThumbs(l) {
@@ -1414,6 +1689,7 @@ function adminSettings(body) {
     <label class="f"><span>한 줄 소개</span><input type="text" id="iTag" value="${esc(it.tagline)}"></label>
     <label class="f"><span>미션 (한 줄에 하나)</span><textarea id="iMis">${esc(it.missions.join('\n'))}</textarea></label>
     <label class="f"><span>팁 한 줄</span><input type="text" id="iNote" value="${esc(it.note)}"></label>
+    <label class="f"><span>콘텐츠 주제 모음집 링크 (노션·드라이브 등)</span><input type="url" id="iTopics" value="${esc((c.intro && c.intro.topics_url) || '')}" placeholder="https://..."><small>현황판 맨 위 ‘💡 뭘 올려야 할지 모르겠다면?’ 카드가 이 주소로 열려요. 비워 두면 ‘곧 공유돼요’로 보여요. 참여 링크가 있는 사람에게만 보여요.</small></label>
     <label class="f"><span>완주 혜택 (한 줄에 하나, “대상 | 혜택”)</span><textarea id="iRew">${esc(it.rewards.map((x) => `${x.title} | ${x.desc}`).join('\n'))}</textarea></label>
     <div class="err" id="sErr"></div>
     <button class="btn" id="sSave" style="margin-top:8px">설정 저장</button>
@@ -1446,6 +1722,9 @@ function adminSettings(body) {
       completion_rule: { ...(c.completion_rule || {}), uploads_required: Number($('#rUp').value), letter_missions_required: Number($('#rLt').value) },
       intro: { ...(c.intro || {}), tagline: $('#iTag').value.trim(), missions: $('#iMis').value.split('\n').map((x) => x.trim()).filter(Boolean), note: $('#iNote').value.trim(), rewards },
     };
+    const topics = $('#iTopics').value.trim();
+    if (topics && !/^https?:\/\//i.test(topics)) return ($('#sErr').textContent = '주제 모음집 링크는 https:// 로 시작해야 해요.');
+    patch.intro.topics_url = topics || null;
     if (!patch.name || !patch.start_date) return ($('#sErr').textContent = '이름과 시작일은 꼭 있어야 해요.');
     try {
       await sbUpd('cohorts', c.id, patch);
