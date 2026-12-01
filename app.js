@@ -499,6 +499,7 @@ async function onCheckTap(el, pid, after) {
 }
 async function doCheck(m, pid, done, date, el, after, errEl) {
   const before = progressOf(pid);
+  S.checking = true;  // 체크 직후 다시 그리는 동안 '기존 활동 반영'이 축하 팝업 기록을 가로채지 않게
   try {
     const r = await rpc('set_check', { p_mission: m.id, p_participant: pid, p_done: done, p_date: date, p_device: DEVICE });
     const D = S.data;
@@ -516,7 +517,7 @@ async function doCheck(m, pid, done, date, el, after, errEl) {
     } else toast('체크를 해제했어요');
   } catch (e) {
     if (errEl) errEl.textContent = errMsg(e); else toast(errMsg(e), { err: true });
-  }
+  } finally { S.checking = false; }
 }
 function celebrate(m, pid, before) {
   const p = progressOf(pid);
@@ -969,7 +970,12 @@ async function loadHistory() {
   return S.history;
 }
 /* 지금 조건을 만족하는데 아직 기록이 없는 항목을 기록한다. 이번에 새로 기록된 코드만 돌려준다 */
-async function syncGrowth(pid, mode) {
+function syncGrowth(pid, mode) {
+  const run = () => syncGrowthNow(pid, mode);
+  S.growthQ = (S.growthQ || Promise.resolve()).then(run, run);
+  return S.growthQ;
+}
+async function syncGrowthNow(pid, mode) {
   if (!pid || pid !== myPid() || !S.data || !S.data.ach) return null;
   const g = growthOf(pid);
   const missing = g.computed.filter((code) => !g.recs[code]);
@@ -977,15 +983,21 @@ async function syncGrowth(pid, mode) {
   let added = [];
   try { added = (await rpc('record_achievements', { p_participant: pid, p_codes: missing, p_source: mode === 'action' ? 'action' : 'backfill' })) || []; }
   catch (e) { console.warn(e); return null; }
-  const now = new Date().toISOString();
   const mine = (S.data.ach[pid] ||= {});
-  for (const code of missing) mine[code] ||= { code, achieved_at: added.includes(code) ? now : null, source: mode === 'action' ? 'action' : 'backfill' };
+  const now = new Date().toISOString();
+  for (const code of added) mine[code] = { code, achieved_at: now, seen_at: now, source: mode === 'action' ? 'action' : 'backfill' };
+  if (added.length < missing.length) {  // 다른 기기·탭에서 이미 기록됨 → 실제 기록을 읽어 온다
+    const { data } = await sb.from('achievements').select('*').eq('participant_id', pid);
+    for (const a of data || []) mine[a.code] = a;
+    for (const code of missing) mine[code] ||= { code, achieved_at: null };
+  }
   return added.length ? added : null;
 }
 /* 홈·MY 화면을 연 뒤: 예전 기수 기록을 불러오고, 기능 추가 전 활동은 팝업 없이 반영 */
 async function afterGrowthView(pid) {
   const had = S.history;
   await loadHistory();
+  if (S.checking) return;  // 체크 직후엔 doCheck가 직접 기록하고 팝업을 띄운다
   const added = await syncGrowth(pid, 'load');
   if (added) toast('기존 활동을 반영했어요 🎉 등급·배지를 확인해 보세요', { img: 'liming_award', ms: 3800 });
   if ((!had && S.history.length) || added) render();
