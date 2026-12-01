@@ -32,6 +32,8 @@ const S = {
   viewWeek: null,
   boardTab: 'upload',
   boardSort: 'name',
+  history: null,         // 같은 기기의 예전 기수 기록(MY RE:MATE 누적용)
+  scrollTo: null,
 };
 
 /* ---------------- 작은 도구 ---------------- */
@@ -203,17 +205,18 @@ async function loadCohortData() {
   const c = S.cohort;
   if (!c || !canSee()) { S.data = null; return; }
   const cid = c.id;
-  const [missions, letters, participants, notices] = await Promise.all([
+  const [missions, letters, participants, notices, ach] = await Promise.all([
     selectAll('missions', (q) => q.eq('cohort_id', cid).order('week').order('sort_order')),
     selectAll('letters', (q) => q.eq('cohort_id', cid).order('week').order('sort_order').order('published_on')),
     selectAll('participants', (q) => q.eq('cohort_id', cid)),
     selectAll('notices', (q) => q.eq('cohort_id', cid).order('pinned', { ascending: false }).order('created_at', { ascending: false })),
+    selectAll('achievements', (q) => q.eq('cohort_id', cid)).catch((e) => { console.warn(e); return null; }),
   ]);
   const pids = new Set(participants.map((p) => p.id));
   const mids = missions.map((m) => m.id);
   let checks = [];
   if (mids.length) checks = (await selectAll('checks', (q) => q.in('mission_id', mids))).filter((k) => pids.has(k.participant_id));
-  S.data = { missions, letters, participants, checks, notices };
+  S.data = { missions, letters, participants, checks, notices, achRows: ach };
   index();
 }
 function index() {
@@ -221,6 +224,8 @@ function index() {
   D.letterById = Object.fromEntries(D.letters.map((l) => [l.id, l]));
   D.check = {};
   for (const k of D.checks) (D.check[k.participant_id] ||= {})[k.mission_id] = k;
+  D.ach = null;  // 표를 못 읽으면 null → 팝업·기록 기능만 쉬고 나머지는 그대로
+  if (D.achRows) { D.ach = {}; for (const a of D.achRows) (D.ach[a.participant_id] ||= {})[a.code] = a; }
 }
 /* 참가자가 볼 수 있는 미션(관리자는 비공개도 데이터에 있으니 여기서 거른다) */
 function visibleMissions(kind, week) {
@@ -260,7 +265,7 @@ function progressOf(pid) {
 /* ---------------- 내비게이션 ---------------- */
 function navItems() {
   const items = [];
-  if (canSee()) items.push(['home', '홈', '🏠'], ['board', '현황판', '📊'], ['letters', '레터', '💌'], ['me', '내 기록', '🗂️']);
+  if (canSee()) items.push(['home', '홈', '🏠'], ['board', '현황판', '📊'], ['letters', '레터', '💌'], ['me', 'MY', '🌱']);
   if (S.me.is_admin) items.push(['admin', '관리', '🛠️']);
   return items;
 }
@@ -506,7 +511,8 @@ async function doCheck(m, pid, done, date, el, after, errEl) {
     if (done) {
       const newEl = $(`.check[data-mission="${m.id}"]`);
       if (newEl) { newEl.classList.add('pop'); sparkle(newEl.querySelector('.box')); }
-      celebrate(m, pid, before);
+      const added = pid === myPid() ? await syncGrowth(pid, 'action') : null;
+      if (added) showAchievements(added); else celebrate(m, pid, before);
     } else toast('체크를 해제했어요');
   } catch (e) {
     if (errEl) errEl.textContent = errMsg(e); else toast(errMsg(e), { err: true });
@@ -550,6 +556,7 @@ function renderHome(me) {
   $('#app').innerHTML = `
   ${ro ? '<div class="notecard" style="margin-bottom:12px">📌 운영이 끝나 읽기 전용이에요. 기록은 그대로 남아 있어요.</div>' : ''}
   <div class="hello"><img src="${IMG('liming_basic')}" alt=""><div><h1>안녕하세요, 리메이트 ${esc(me.nickname)}님! 💗</h1><p>${esc(c.name)} · ${md(c.start_date)}~${md(cohortEnd(c))} · <a href="#/who" class="small" style="color:var(--mute)">내가 아니에요</a></p></div></div>
+  ${myGrowthCardHtml(pid)}
   ${helpCardsHtml()}
   ${noticesHtml()}
 
@@ -593,6 +600,8 @@ function renderHome(me) {
   const more = $('#crewMore');
   if (more) more.onclick = () => { S.crewOpen = !S.crewOpen; renderHome(me); };
   $$('#crew [data-p]').forEach((b) => (b.onclick = () => openPersonSheet(b.dataset.p)));
+  if (S.scrollTo && $('#' + S.scrollTo)) { const el = $('#' + S.scrollTo); S.scrollTo = null; setTimeout(() => window.scrollTo({ top: el.getBoundingClientRect().top + scrollY - 140, behavior: 'smooth' }), 60); }
+  afterGrowthView(pid);
 }
 /* 홈: 다 같이 진행 현황(나 + 다른 리메이트) */
 const CREW_FOLD = 6;
@@ -730,23 +739,387 @@ function renderLetters() {
   bindViewers($('#app'), pid, () => renderLetters());
 }
 
-/* ---------------- 내 기록 ---------------- */
+/* =====================================================================
+ * 성장 기록(MY RE:MATE) — 등급·배지 조건은 모두 여기 한곳(GROWTH·LEVELS·MILESTONES)에서 정한다
+ *  - 숫자는 기존 체크(업로드·레터 미션)에서 매번 계산한다(누적값을 따로 저장하지 않음)
+ *  - achievements 표에는 "처음 달성한 순간"만 남긴다 → 축하 팝업 1번, 획득일 표시
+ *  - 팔로워·조회수·좋아요처럼 참가자가 정할 수 없는 숫자는 조건에 쓰지 않는다
+ * ===================================================================== */
+const GROWTH = {
+  contentGoal: 8,                 // 4주 콘텐츠 목표(누적)
+  creatorContents: 4,
+  actionMateLetters: 5,
+  streakWeeks: 2,
+  defaultSetupLetter: 1,          // 계정 셋팅 미션 = 이 번호 레터의 미션(관리 > 기수 설정에서 바꿀 수 있음)
+  feedbackUrl: 'https://open.kakao.com/o/swJKZnDi',
+};
+/* 조건(req) 한 줄 문법
+ *  setup: 계정 셋팅 미션 완료 · contents: 누적 콘텐츠 n개 · letters: 누적 레터 미션 n개
+ *  streak: 레터 미션 ALL CLEAR n주 연속 · letterAll: 이번 챌린지 레터 미션 전부 */
+const LEVELS = [
+  { id: 'starter', icon: '🌱', name: 'STARTER', msg: '이제 시작할 준비 끝!', req: { setup: true } },
+  { id: 'mate', icon: '🤍', name: 'MATE', msg: '생각만 하던 걸 진짜 세상에 꺼냈어요.', req: { contents: 1 } },
+  { id: 'creator', icon: '🎨', name: 'CREATOR', msg: '콘텐츠 만드는 루틴이 생기고 있어요.', req: { contents: GROWTH.creatorContents } },
+  { id: 'grower', icon: '🚀', name: 'GROWER', msg: '4주 콘텐츠 목표를 완주했어요.', req: { contents: GROWTH.contentGoal } },
+  { id: 'pro', icon: '👑', name: 'PRO MATE', msg: '콘텐츠도, 실천 미션도 모두 해낸 완전 완주자!', req: { contents: GROWTH.contentGoal, letterAll: true } },
+];
+const LEVEL0 = { id: 'ready', icon: '🐣', name: '첫걸음 준비 중', msg: '미션 하나만 해도 첫 등급이 생겨요.', req: {} };
+/* 처음 달성하면 팝업이 뜨는 순간들. badge가 있으면 배지 칸에, level이 있으면 등급 달성으로 함께 보여 준다 */
+const MILESTONES = [
+  { code: 'start', req: { setup: true }, level: 'starter', badge: { icon: '🌱', name: 'START', desc: '계정 셋팅 완료' },
+    pop: { icon: '🌱', title: '시작이 반이에요!', body: '계정 셋팅을 완료했어요 🤍\n이제 리메이트로 첫발을 내디뎠어요.\n완벽하게 준비할 필요 없어요.\n다음 목표는 첫 콘텐츠 1개 발행하기!', cta: ['다음 목표 보기', 'me'] } },
+  { code: 'first_post', req: { contents: 1 }, level: 'mate', badge: { icon: '🎬', name: 'FIRST POST', desc: '첫 콘텐츠 발행' },
+    pop: { icon: '🎉', big: true, title: '첫 콘텐츠를 올렸어요!', body: '생각만 하던 걸\n진짜 세상에 하나 꺼내놓았네요.\n첫 번째가 제일 어려워요.\n이제부터는 하나씩 쌓아가면 됩니다 🤍', num: true, cta: ['내 기록 보기', 'me'] } },
+  { code: 'contents_4', req: { contents: GROWTH.creatorContents }, level: 'creator',
+    pop: { icon: '🎨', title: '벌써 콘텐츠 4개!', body: '챌린지의 절반까지 왔어요.\n처음에는 하나 만드는 것도 막막했는데\n벌써 내 계정에 4개의 콘텐츠가 쌓였어요.\n잘하고 있어요. 이제 딱 4개 남았습니다!', prog: true, cta: ['다음 콘텐츠 등록하기', 'upload'] } },
+  { code: 'action_mate', req: { letters: GROWTH.actionMateLetters }, badge: { icon: '📚', name: 'ACTION MATE', desc: '레터 미션 5개 완료' },
+    pop: { icon: '📚', title: '배우기만 하지 않고,\n직접 해봤어요!', body: 'RE:MATE LETTER 미션을\n벌써 5개 완료했어요.\n자료를 읽는 것보다 중요한 건\n직접 내 계정에 적용해보는 것!\n지금 제대로 하고 있어요 🤍', cta: ['내 기록 보기', 'me'] } },
+  { code: 'streak_2', req: { streak: GROWTH.streakWeeks }, sticky: true, badge: { icon: '🔥', name: 'STREAK MATE', desc: '2 WEEK STREAK' },
+    pop: { icon: '🔥', title: '2주 연속 ALL CLEAR!', body: '한 번 열심히 하는 것보다\n계속하는 게 훨씬 어렵다는 거 아시죠?\n2주 연속 모든 레터 미션을 완료했어요.\n지금 만들고 있는 건\n콘텐츠보다 먼저 꾸준히 하는 습관일지도 몰라요 🤍', cta: ['내 스트릭 보기', 'me'] } },
+  { code: 'contents_8', req: { contents: GROWTH.contentGoal }, level: 'grower', badge: { icon: '🏁', name: '4W COMPLETE', desc: '콘텐츠 8개' },
+    pop: { icon: '🚀', confetti: true, title: '8개 완주! 해냈어요!', body: '4주 전에는\n“내가 진짜 꾸준히 올릴 수 있을까?”\n싶었을 수도 있어요.\n그런데 지금 내 계정에는\n콘텐츠 8개가 남았습니다.\n\n조회수가 어떻든\n팔로워가 몇 명이든\n4주 동안 직접 만들어서 올렸다는 사실은 사라지지 않아요.\n정말 수고했어요 🤍', cta: ['내 기록 보기', 'me'] } },
+  { code: 'perfect', req: { contents: GROWTH.contentGoal, letterAll: true }, level: 'pro', badge: { icon: '👑', name: 'PERFECT MATE', desc: '콘텐츠 8개 + 레터 미션 전체 완료' },
+    pop: { icon: '👑', confetti: true, reward: true, title: 'RE:MATE 완전 완주!', body: '콘텐츠 8개도 모두 발행하고\nRE:MATE LETTER 미션까지 전부 완료했어요.\n그냥 참여한 게 아니라\n4주 동안 리메이트를 제대로 활용했어요.\n처음보다 콘텐츠를 보는 눈도,\n만드는 속도도 분명 달라졌을 거예요.', cta: ['내 기록 보기', 'me'] } },
+];
+const levelById = (id) => LEVELS.find((l) => l.id === id);
+
+/* 제목이 [선택]으로 시작하는 미션은 '전체 완료' 계산에서 뺀다(누적 개수에는 들어감) */
+function isOptionalMission(m) { return /^\s*[[(（]\s*선택\s*[\])）]/.test(m.title || ''); }
+function setupLetterNo(c) { const n = Number((c.completion_rule || {}).setup_letter); return n > 0 ? n : GROWTH.defaultSetupLetter; }
+function letterNoLabel(n) { return `레터 ${String(n).padStart(2, '0')}`; }
+function tsYmd(ts) { return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Seoul', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(ts)); }
+function dotDate2(ymd) { return ymd ? ymd.replace(/-/g, '.') : ''; }
+
+/* 숫자 계산: 이번 기수 체크 + (같은 기기의) 예전 기수 기록 */
+function growthStats(pid, hist) {
+  const c = S.cohort;
+  const today = kstToday();
+  const cw = currentWeek(c, today);
+  const ups = visibleMissions('upload');
+  const lets = visibleMissions('letter');
+  const req = lets.filter((m) => !isOptionalMission(m));
+  const setupNo = setupLetterNo(c);
+  const setupMs = req.filter((m) => (S.data.letterById[m.letter_id] || {}).number === setupNo);
+  const setupDone = doneCount(pid, setupMs);
+  const weeks = [];
+  for (let w = 1; w <= c.weeks; w++) {
+    const wl = req.filter((m) => m.week === w);
+    const d = doneCount(pid, wl);
+    weeks.push({ w, total: wl.length, done: d, clear: wl.length > 0 && d === wl.length });
+  }
+  // 연속 ALL CLEAR: 레터 미션이 있는 주를 이어서 모두 끝낸 최장 기록
+  let best = 0, run = 0;
+  for (const x of weeks) { run = x.clear ? run + 1 : 0; best = Math.max(best, run); }
+  // 지금 이어지는 기록: 진행 중인 이번 주가 아직 덜 끝났으면 지난주부터 센다
+  let now = 0, i = Math.min(Math.max(cw, 0), c.weeks) - 1;
+  if (i >= 0 && !weeks[i].clear && cw <= c.weeks) i--;
+  while (i >= 0 && weeks[i].clear) { now++; i--; }
+  const prev = (hist || []).filter((h) => h.cohort_id !== c.id);
+  const sum = (k) => prev.reduce((n, h) => n + Number(h[k] || 0), 0);
+  const upNow = doneCount(pid, ups);
+  const ltNow = doneCount(pid, lets);
+  const reqDone = doneCount(pid, req);
+  const wkUps = cw >= 1 && cw <= c.weeks ? ups.filter((m) => m.week === cw) : [];
+  const active = c.status === 'active';
+  return {
+    contents: upNow + sum('uploads'),
+    letters: ltNow + sum('letters'),
+    cohorts: 1 + prev.length,
+    startDate: [c.start_date, ...prev.map((h) => h.start_date)].sort()[0],
+    setupNo, setupTotal: setupMs.length, setupDone, setupLeft: setupMs.length - setupDone,
+    setup: setupMs.length > 0 && setupDone === setupMs.length,
+    letterAll: req.length > 0 && reqDone === req.length,
+    letterLeft: req.length - reqDone,
+    lettersOpen: active ? lets.filter((m) => !isDone(pid, m.id)).length : 0,
+    streak: best, streakNow: now, weeks,
+    openSlots: active ? ups.filter((m) => !isDone(pid, m.id) && weekRange(c, m.week)[0] <= today).length : 0,
+    cur: { week: cw, up: upNow, upGoal: rule(c).uploads, lt: reqDone, ltTotal: req.length, optDone: ltNow - reqDone,
+      weekUp: doneCount(pid, wkUps), weekGoal: c.uploads_per_week },
+    prevCodes: new Set(prev.flatMap((h) => h.codes || [])),
+  };
+}
+function reqMet(st, r) {
+  return (!r.setup || st.setup) && (!r.contents || st.contents >= r.contents) && (!r.letters || st.letters >= r.letters)
+    && (!r.streak || st.streak >= r.streak) && (!r.letterAll || st.letterAll);
+}
+/* 남은 양(실행 단위) */
+function reqGap(st, r) {
+  return {
+    setup: r.setup && !st.setup ? Math.max(1, st.setupLeft) : 0,
+    contents: r.contents ? Math.max(0, r.contents - st.contents) : 0,
+    letters: r.letters ? Math.max(0, r.letters - st.letters) : 0,
+    letterAll: r.letterAll && !st.letterAll ? Math.max(1, st.letterLeft) : 0,
+    streak: r.streak && st.streak < r.streak ? 1 : 0,
+  };
+}
+function reqHint(r, st) {
+  if (r.setup) return `계정 셋팅 미션(${letterNoLabel(st.setupNo)}) 완료하면 획득`;
+  if (r.letterAll) return `콘텐츠 ${r.contents}개 + 레터 미션 전체 완료하면 획득`;
+  if (r.contents) return `콘텐츠 ${r.contents}개 발행하면 획득 · 지금 ${Math.min(st.contents, r.contents)}개`;
+  if (r.letters) return `레터 미션 ${r.letters}개 완료하면 획득 · 지금 ${Math.min(st.letters, r.letters)}개`;
+  if (r.streak) return `${r.streak}주 연속 레터 미션 ALL CLEAR 하면 획득`;
+  return '';
+}
+/* 한 사람의 성장 상태 전부. 화면·팝업·관리자 모두 이것만 쓴다 */
+function growthOf(pid, opt = {}) {
+  const hist = opt.history || (pid === myPid() ? S.history || [] : []);
+  const st = growthStats(pid, hist);
+  const recs = (S.data.ach && S.data.ach[pid]) || {};
+  let li = -1;
+  LEVELS.forEach((l, i) => { if (reqMet(st, l.req)) li = i; });
+  const computed = MILESTONES.filter((m) => reqMet(st, m.req)).map((m) => m.code);
+  const earned = new Set(computed);
+  for (const m of MILESTONES) if ((m.sticky && recs[m.code]) || st.prevCodes.has(m.code)) earned.add(m.code);
+  return { st, li, level: li >= 0 ? LEVELS[li] : LEVEL0, next: LEVELS[li + 1] || null, computed, earned, recs };
+}
+/* 다음 등급까지 남은 것(문장 + 진행 막대) */
+function levelProgress(g) {
+  const { st, next } = g;
+  if (!next) return { text: '가장 높은 등급이에요! 정말 멋져요 👑', a: 1, b: 1 };
+  const gap = reqGap(st, next.req);
+  const to = `${next.icon} ${next.name}까지`;
+  if (gap.setup) return st.setupTotal
+    ? { text: `${to} 계정 셋팅 미션 ${gap.setup}개 남았어요!`, a: st.setupDone, b: st.setupTotal }
+    : { text: `${to} ${letterNoLabel(st.setupNo)}의 계정 셋팅 미션이 열리면 시작할 수 있어요`, a: 0, b: 1 };
+  if (gap.contents && gap.letterAll) return { text: `${to} 콘텐츠 ${gap.contents}개 + 레터 미션 ${gap.letterAll}개 남았어요!`, a: st.contents, b: next.req.contents };
+  if (gap.contents) return { text: `${to} 콘텐츠 ${gap.contents}개 남았어요!`, a: st.contents, b: next.req.contents };
+  if (gap.letterAll) return { text: `${to} 레터 미션 ${gap.letterAll}개 남았어요!`, a: st.cur.lt, b: st.cur.ltTotal };
+  return { text: '', a: 0, b: 1 };
+}
+/* NEXT GOAL: 지금 바로 할 수 있는 가장 가까운 행동 하나 */
+function nextGoal(g) {
+  const { st, next } = g;
+  const c = S.cohort;
+  const cw = st.cur.week;
+  const cnt = (n) => (n === 1 ? '하나만' : `${n}개만`);
+  const LET = ['오늘의 LETTER 보기 →', 'letters'];
+  const UP = ['콘텐츠 등록하기 →', 'upload'];
+  if (c.status !== 'active') return { title: '이번 챌린지 기록이 모두 저장됐어요', sub: '지금까지 해낸 걸 아래에서 천천히 봐 주세요 🤍' };
+  const gap = next ? reqGap(st, next.req) : null;
+  const lvLabel = next ? `${next.icon} ${next.name}` : '';
+  const pureContent = gap && gap.contents && !gap.setup && !gap.letterAll ? gap.contents : 0;
+  const setupGoal = () => ({ title: `계정 셋팅 미션 ${cnt(st.setupLeft)} 더 하면 🌱 STARTER!`, sub: `${letterNoLabel(st.setupNo)} 속 미션을 하고 체크해 보세요.`, cta: LET });
+  // 0) 시작 전: 계정 셋팅 → 남은 레터 미션 → 첫 콘텐츠 예고
+  if (cw === 0) {
+    if (!st.setup && st.setupTotal) return setupGoal();
+    if (!st.setup) return { title: '시작 전에 계정부터 준비해요', sub: `첫 셋팅 가이드를 따라 하면 돼요. 콘텐츠는 ${mdw(c.start_date)}부터 올릴 수 있어요.`, cta: ['첫 셋팅 가이드 보기 →', 'guide'] };
+    if (st.lettersOpen) return { title: `레터 미션 ${cnt(st.lettersOpen)} 더 해 볼까요?`, sub: `콘텐츠는 ${mdw(c.start_date)}부터 올릴 수 있어요.`, cta: LET };
+    return { title: `${mdw(c.start_date)}부터 첫 콘텐츠를 올려요`, sub: '첫 콘텐츠 1개면 🤍 MATE 등급이에요!', cta: ['첫 셋팅 가이드 다시 보기', 'guide'] };
+  }
+  // 1) 이번 주 콘텐츠 목표
+  if (cw <= c.weeks && st.cur.weekUp < st.cur.weekGoal) {
+    const k = st.cur.weekGoal - st.cur.weekUp;
+    const title = pureContent && pureContent <= k
+      ? `콘텐츠 ${cnt(pureContent)} 더 올리면 ${lvLabel} 달성!`
+      : `이번 주 콘텐츠 ${cnt(k)} 더 올리면 이번 주 목표 끝!`;
+    const sub = `이번 주 콘텐츠 ${st.cur.weekUp}/${st.cur.weekGoal}` + (pureContent > k ? ` · ${lvLabel}까지 ${pureContent}개 남았어요` : pureContent ? ' · 이번 주 목표도 함께 채워져요' : '');
+    return { title, sub, cta: UP };
+  }
+  // 2) 가장 가까운 등급
+  if (gap) {
+    if (gap.setup && st.setupTotal) return setupGoal();
+    if (gap.contents && st.openSlots) return { title: `콘텐츠 ${cnt(gap.contents)} 더 올리면 ${lvLabel} 달성!`, sub: `${lvLabel}까지 ${gap.contents}개 남았어요`, cta: UP };
+    if (!gap.contents && gap.letterAll) return { title: `레터 미션 ${cnt(gap.letterAll)} 더 하면 ${lvLabel}!`, sub: '콘텐츠는 다 했어요. 이제 실천 미션만 남았어요!', cta: LET };
+  }
+  // 3) 가장 가까운 배지
+  const cands = [];
+  if (!g.earned.has('action_mate') && st.lettersOpen) {
+    const n = Math.max(1, GROWTH.actionMateLetters - st.letters);
+    if (n <= st.lettersOpen) cands.push({ n, title: `레터 미션 ${cnt(n)} 더 완료하면 📚 ACTION MATE 배지!`, sub: `지금 ${st.letters}/${GROWTH.actionMateLetters}개 완료`, cta: LET });
+  }
+  if (!g.earned.has('streak_2') && cw >= 2 && cw <= c.weeks) {
+    const w = st.weeks[cw - 1], pw = st.weeks[cw - 2];
+    if (pw.clear && w.total && !w.clear) cands.push({ n: w.total - w.done, title: `이번 주 레터 미션 ${cnt(w.total - w.done)} 더 하면 🔥 2주 연속 ALL CLEAR!`, sub: `WEEK ${cw - 1}은 이미 ALL CLEAR 했어요`, cta: LET });
+  }
+  cands.sort((a, b) => a.n - b.n);
+  if (cands.length) return cands[0];
+  // 4) 아직 안 한 레터 미션
+  if (st.lettersOpen) return { title: `아직 안 한 레터 미션이 ${st.lettersOpen}개 있어요`, sub: '하나씩 해 보고 체크해 볼까요?', cta: LET };
+  if (st.openSlots) return { title: `체크 안 한 콘텐츠가 있다면 지금 체크해요`, sub: '지난 주차도 그 주에 올린 날짜로 체크할 수 있어요.', cta: UP };
+  return { title: '지금 할 수 있는 건 모두 했어요!', sub: cw <= c.weeks ? '다음 주차 미션이 열리면 여기서 알려 드릴게요 💗' : '4주 동안 정말 수고했어요 🤍' };
+}
+function goAction(a) {
+  closeSheet();
+  if (a === 'upload') {
+    const c = S.cohort; const today = kstToday(); const pid = myPid();
+    const open = visibleMissions('upload').filter((m) => !isDone(pid, m.id) && weekRange(c, m.week)[0] <= today);
+    const cw = clampWeek(c, currentWeek(c) || 1);
+    S.viewWeek = open.some((m) => m.week === cw) ? cw : open.length ? open[0].week : cw;
+    S.scrollTo = 'upList';
+    if (parseHash().path === 'home') render(); else location.hash = '#/home';
+  } else if (a === 'letters') location.hash = '#/letters';
+  else if (a === 'guide') location.hash = '#/guide';
+  else if (a === 'me') { if (parseHash().path === 'me') render(); else location.hash = '#/me'; }
+}
+function bindGo(root = document) { $$('[data-go]', root).forEach((b) => (b.onclick = (e) => { e.preventDefault(); goAction(b.dataset.go); })); }
+
+/* 같은 기기에서 예전 기수에 참여했던 기록(참가자 id는 기기에 기억돼 있음) */
+async function loadHistory() {
+  if (S.history) return S.history;
+  const ids = [];
+  try {
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (k && k.startsWith('remate-me-') && k !== 'remate-me-' + S.cohort.id) { const v = localStorage.getItem(k); if (v) ids.push(v); }
+    }
+  } catch { /* 저장소 못 씀 */ }
+  if (!ids.length) return (S.history = []);
+  try { S.history = (await rpc('remate_history', { p_ids: ids.slice(0, 20) })) || []; }
+  catch (e) { console.warn(e); S.history = []; }
+  return S.history;
+}
+/* 지금 조건을 만족하는데 아직 기록이 없는 항목을 기록한다. 이번에 새로 기록된 코드만 돌려준다 */
+async function syncGrowth(pid, mode) {
+  if (!pid || pid !== myPid() || !S.data || !S.data.ach) return null;
+  const g = growthOf(pid);
+  const missing = g.computed.filter((code) => !g.recs[code]);
+  if (!missing.length) return null;
+  let added = [];
+  try { added = (await rpc('record_achievements', { p_participant: pid, p_codes: missing, p_source: mode === 'action' ? 'action' : 'backfill' })) || []; }
+  catch (e) { console.warn(e); return null; }
+  const now = new Date().toISOString();
+  const mine = (S.data.ach[pid] ||= {});
+  for (const code of missing) mine[code] ||= { code, achieved_at: added.includes(code) ? now : null, source: mode === 'action' ? 'action' : 'backfill' };
+  return added.length ? added : null;
+}
+/* 홈·MY 화면을 연 뒤: 예전 기수 기록을 불러오고, 기능 추가 전 활동은 팝업 없이 반영 */
+async function afterGrowthView(pid) {
+  const had = S.history;
+  await loadHistory();
+  const added = await syncGrowth(pid, 'load');
+  if (added) toast('기존 활동을 반영했어요 🎉 등급·배지를 확인해 보세요', { img: 'liming_award', ms: 3800 });
+  if ((!had && S.history.length) || added) render();
+}
+
+/* ---- 축하 팝업: 한 번에 여러 개를 달성해도 모달 하나로 묶는다 ---- */
+function showAchievements(codes) {
+  const pid = myPid();
+  const ms = MILESTONES.filter((m) => codes.includes(m.code));
+  if (!ms.length) return;
+  const g = growthOf(pid);
+  const st = g.st;
+  const main = ms[ms.length - 1];
+  const P = main.pop;
+  const tags = ms.flatMap((m) => [
+    m.level && `<span class="atag lv">${levelById(m.level).icon} ${levelById(m.level).name} 달성</span>`,
+    m.badge && `<span class="atag bd"><span>배지 획득</span><b>${m.badge.icon} ${m.badge.name}</b><small>${esc(m.badge.desc)}</small></span>`,
+  ]).filter(Boolean);
+  const html = `<div class="achv ${P.big ? 'big' : ''}">
+    <div class="aic">${P.icon}</div>
+    <h3 class="h-cute">${esc(P.title).replace(/\n/g, '<br>')}</h3>
+    <p class="abody">${esc(P.body).replace(/\n/g, '<br>')}</p>
+    ${P.num ? `<div class="anum">리메이트와 함께 만든 콘텐츠 <b>${st.contents}개</b></div>` : ''}
+    ${P.prog ? `<div class="aprog"><div class="row between"><span>${Math.min(st.contents, GROWTH.contentGoal)} / ${GROWTH.contentGoal}</span><b>${pct(Math.min(st.contents, GROWTH.contentGoal), GROWTH.contentGoal)}%</b></div><div class="bar"><i style="width:${pct(Math.min(st.contents, GROWTH.contentGoal), GROWTH.contentGoal)}%"></i></div></div>` : ''}
+    ${ms.length > 1 ? `<p class="tiny muted" style="margin:14px 0 6px">한 번에 ${ms.length}가지를 달성했어요!</p>` : ''}
+    <div class="atags">${tags.join('')}</div>
+    ${P.reward ? `<div class="areward"><b>🎁 완주 혜택이 열렸어요!</b><a class="btn block" href="${GROWTH.feedbackUrl}" target="_blank" rel="noopener">완주자 피드백 신청하기 ↗</a></div>` : ''}
+    <div class="actions"><button class="btn ghost" data-a="x">닫기</button><button class="btn" data-go="${P.cta[1]}">${esc(P.cta[0])}</button></div>
+  </div>`;
+  const sh = openSheet(html);
+  sh.classList.add('celebrate');
+  sh.querySelector('[data-a=x]').onclick = () => { closeSheet(); if (parseHash().path === 'me') render(); };
+  bindGo(sh);
+  if (ms.some((m) => m.pop.confetti)) confetti();
+  else if (P.big) setTimeout(() => sparkle(sh.querySelector('.aic')), 250);
+}
+function confetti() {
+  if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  const box = document.createElement('div');
+  box.className = 'confetti';
+  const colors = ['#F69DA4', '#F6B49A', '#FCE7EC', '#D9B79C', '#5BAE8C', '#FFD58A'];
+  for (let i = 0; i < 26; i++) {
+    const s = document.createElement('i');
+    s.style.left = Math.random() * 100 + '%';
+    s.style.background = colors[i % colors.length];
+    s.style.animationDelay = (Math.random() * 0.5).toFixed(2) + 's';
+    s.style.setProperty('--x', (Math.random() * 80 - 40).toFixed(0) + 'px');
+    s.style.setProperty('--r', (Math.random() * 540).toFixed(0) + 'deg');
+    box.appendChild(s);
+  }
+  document.body.appendChild(box);
+  setTimeout(() => box.remove(), 2800);
+}
+
+/* ---- 홈: 작은 요약 카드 ---- */
+function myGrowthCardHtml(pid) {
+  const g = growthOf(pid);
+  const lp = levelProgress(g);
+  return `<a class="mycard" href="#/me">
+    <div class="row between"><span class="eyebrow">🌱 MY RE:MATE</span><span class="go">내 성장 기록 보기 ›</span></div>
+    <div class="mylv"><span class="ic">${g.level.icon}</span><div class="grow"><b>${g.level.name}</b>
+      <small>콘텐츠 ${Math.min(g.st.cur.up, g.st.cur.upGoal)}/${g.st.cur.upGoal} · 레터 미션 ${g.st.letters}개 완료</small></div></div>
+    ${g.next ? `<div class="bar thin"><i style="--w:${pct(lp.a, lp.b)}%"></i></div>` : ''}
+    <small class="nx">${esc(lp.text)}</small>
+  </a>`;
+}
+
+/* ---- MY RE:MATE(내 기록) ---- */
 async function renderMe(me) {
   const c = S.cohort;
-  const p = progressOf(me.id);
-  const r = rule(c);
+  const g = growthOf(me.id);
+  const st = g.st;
+  const lp = levelProgress(g);
+  const ng = nextGoal(g);
+  const cw = st.cur.week;
+  const badges = MILESTONES.filter((m) => m.badge);
+  const nBadge = badges.filter((m) => g.earned.has(m.code)).length;
+  const weekTxt = cw === 0 ? `${mdw(c.start_date)} 시작` : cw > c.weeks ? '챌린지 끝' : `${st.cur.weekUp} / ${st.cur.weekGoal}`;
   $('#app').innerHTML = `
-  <div class="hello"><img src="${IMG('liming_hands')}" alt=""><div><h1>${esc(me.nickname)}님의 기록</h1><p>${esc(c.name)}</p></div></div>
-  <div class="card">
-    <div class="stat"><div class="lbl"><span>전체 업로드</span><span class="n">${p.up}/${r.uploads}</span></div><div class="bar"><i style="width:${pct(p.up, r.uploads)}%"></i></div></div>
-    <div class="stat"><div class="lbl"><span>레터 미션</span><span class="n">${p.lt}/${p.ltTotal}</span></div><div class="bar brown"><i style="width:${pct(p.lt, p.ltTotal)}%"></i></div></div>
+  <div class="hello"><img src="${IMG('liming_hands')}" alt=""><div><h1>${esc(me.nickname)}님의 RE:MATE</h1><p>${esc(c.name)} · 처음보다 얼마나 해냈는지 쌓이는 곳</p></div></div>
+
+  <div class="card lvcard">
+    <span class="eyebrow">현재 등급</span>
+    <div class="lvbig"><span class="ic">${g.level.icon}</span><b>${g.level.name}</b></div>
+    <p class="lvmsg">${esc(g.level.msg)}</p>
+    <ol class="lvsteps">${LEVELS.map((l, i) => `<li class="${i <= g.li ? 'on' : ''} ${i === g.li ? 'cur' : ''}"><span>${l.icon}</span><small>${l.name}</small></li>`).join('')}</ol>
+    <div class="lvnext"><div class="row between"><b>${esc(lp.text)}</b>${g.next ? `<span class="n">${lp.a} / ${lp.b}</span>` : ''}</div>
+      ${g.next ? `<div class="bar"><i style="--w:${pct(lp.a, lp.b)}%"></i></div>` : ''}</div>
   </div>
+
+  <div class="card nextgoal">
+    <span class="eyebrow">🎯 NEXT GOAL</span>
+    <b class="ngt">${esc(ng.title)}</b>
+    ${ng.sub ? `<p class="small muted" style="margin:4px 0 0">${esc(ng.sub)}</p>` : ''}
+    ${ng.cta ? `<button class="btn" data-go="${ng.cta[1]}" style="margin-top:12px">${esc(ng.cta[0])}</button>` : ''}
+  </div>
+
+  <div class="sec-title"><h2>📈 나의 누적 기록</h2><span class="sub">스스로 체크한 기록 기준</span></div>
+  <div class="statgrid">
+    <div class="scard"><span class="ic">🎬</span><b>${st.contents}<small>개</small></b><span>리메이트와 함께 만든 콘텐츠</span></div>
+    <div class="scard"><span class="ic">💌</span><b>${st.letters}<small>개</small></b><span>완료한 레터 미션</span></div>
+    <div class="scard"><span class="ic">🏃</span><b>${st.cohorts}<small>회</small></b><span>참여한 챌린지</span></div>
+    <div class="scard"><span class="ic">🌱</span><b class="date">${dotDate2(st.startDate)}</b><span>RE:MATE 시작일</span></div>
+  </div>
+
+  <div class="sec-title"><h2>🏃 이번 챌린지</h2><span class="sub">${esc(c.name)}</span></div>
+  <div class="card">
+    <div class="stat"><div class="lbl"><span>콘텐츠</span><span class="n">${st.cur.up} / ${st.cur.upGoal}</span></div><div class="bar"><i style="--w:${pct(st.cur.up, st.cur.upGoal)}%"></i></div></div>
+    <div class="stat"><div class="lbl"><span>LETTER 미션</span><span class="n">${st.cur.ltTotal ? `${st.cur.lt} / ${st.cur.ltTotal}` : '아직 없음'}</span></div><div class="bar brown"><i style="--w:${pct(st.cur.lt, st.cur.ltTotal)}%"></i></div>
+      ${st.cur.optDone ? `<div class="tiny muted" style="margin-top:4px">+ 선택 미션 ${st.cur.optDone}개 완료</div>` : ''}</div>
+    <div class="minirow">
+      <div><span class="tiny muted">이번 주 콘텐츠</span><b>${weekTxt}</b></div>
+      <div><span class="tiny muted">연속 실천</span><b>${st.streakNow ? `🔥 ${st.streakNow} WEEK STREAK` : '아직 0주'}</b></div>
+    </div>
+    <div class="wkdots">${st.weeks.map((x) => `<span class="${x.clear ? 'on' : ''} ${x.w === cw ? 'cur' : ''}" title="WEEK ${x.w} 레터 미션 ${x.done}/${x.total}">W${x.w}${x.clear ? ' ✓' : ''}</span>`).join('')}</div>
+    <p class="tiny muted" style="margin:6px 0 0">한 주의 레터 미션을 모두 끝내면 ✓ — 이어서 끝낸 주가 연속 실천으로 쌓여요.</p>
+  </div>
+
+  <div class="sec-title"><h2>🏅 배지</h2><span class="sub">${nBadge} / ${badges.length}</span></div>
+  <div class="badges">${badges.map((m) => {
+    const on = g.earned.has(m.code); const rec = g.recs[m.code];
+    return `<div class="badge ${on ? 'on' : ''}"><span class="bi">${m.badge.icon}</span><b>${m.badge.name}</b>
+      <small>${on ? `${esc(m.badge.desc)}${rec && rec.achieved_at ? ` · ${md(tsYmd(rec.achieved_at))} 획득` : ''}` : esc(reqHint(m.req, st))}</small></div>`; }).join('')}</div>
+  ${g.earned.has('perfect') ? `<div class="card pink" style="margin-top:14px"><b>🎁 완주 혜택이 열렸어요!</b><a class="btn block" style="margin-top:10px" href="${GROWTH.feedbackUrl}" target="_blank" rel="noopener">완주자 피드백 신청하기 ↗</a></div>` : ''}
+
   <div class="sec-title"><h2>🗂️ 체크 기록</h2><span class="sub">언제 무엇을 체크했는지</span></div>
   <div class="card" id="myLogs"><div class="muted small">불러오는 중…</div></div>
   <div class="center" style="margin-top:24px"><a class="btn ghost" href="#/who">다른 닉네임으로 바꾸기</a></div>
-  <p class="tiny muted center">다른 기기에서는 참여 링크를 열고 닉네임만 고르면 기록이 그대로 보여요.</p>`;
+  <p class="tiny muted center">등급·배지는 팔로워나 조회수가 아니라, 직접 만들고 실천한 기록으로만 정해져요.<br>다른 기기에서는 참여 링크를 열고 닉네임만 고르면 기록이 그대로 보여요.</p>`;
+  requestAnimationFrame(() => $$('.bar > i').forEach((i) => { if (i.style.getPropertyValue('--w')) i.style.width = i.style.getPropertyValue('--w'); }));
+  bindGo();
+  afterGrowthView(me.id);
   const logs = await selectAll('check_logs', (q) => q.eq('participant_id', me.id).order('created_at', { ascending: false }));
-  $('#myLogs').innerHTML = logs.length ? logs.map((l) => logLine(l)).join('') : '<div class="muted small">아직 체크한 기록이 없어요.</div>';
+  if ($('#myLogs')) $('#myLogs').innerHTML = logs.length ? logs.map((l) => logLine(l)).join('') : '<div class="muted small">아직 체크한 기록이 없어요.</div>';
 }
 function logLine(l, showWho) {
   const act = { check: '완료 체크', uncheck: '체크 해제', date_change: '날짜 변경' }[l.action];
@@ -922,12 +1295,13 @@ function adminPeople(body) {
 
   <div class="sec-title"><h2>참가자 ${ps.filter((p) => p.status === 'approved').length}명</h2><span class="sub">비활성 ${ps.filter((p) => p.status === 'inactive').length}</span></div>
   <div class="plist">${ps.map((p) => {
-    const a = S.admin.pa[p.id] || {}; const g = progressOf(p.id);
+    const a = S.admin.pa[p.id] || {}; const g = progressOf(p.id); const gr = growthOf(p.id, { history: [] });
     return `<div class="pcard ${p.status === 'inactive' ? 'inactive' : ''}" data-id="${p.id}">
       <div class="row between"><span class="name">${esc(p.nickname)}</span>
         <span class="row">${p.joined_by === 'self' ? '<span class="chip brown">직접 추가</span>' : ''}<span class="chip ${p.status === 'approved' ? 'ok' : 'gray'}">${p.status === 'approved' ? '참여 중' : '비활성'}</span></span></div>
       <div class="meta">${a.label ? esc(a.label) + ' · ' : ''}등록 ${dt(p.created_at)}</div>
       <div class="meta">업로드 ${g.up}/${r.uploads} · 레터 ${g.lt}/${g.ltTotal}</div>
+      <div class="meta">${gr.level.icon} ${esc(gr.level.name)} · 배지 ${MILESTONES.filter((m) => m.badge && gr.earned.has(m.code)).map((m) => `<span title="${esc(m.badge.name)}">${m.badge.icon}</span>`).join('') || '아직 없음'}</div>
       <div class="acts">
         <button class="btn soft sm" data-a="detail">체크 현황·대신 수정</button>
         <button class="btn ghost sm" data-a="edit">수정</button>
@@ -1685,6 +2059,7 @@ function adminSettings(body) {
     <hr class="soft"><b>완주 기준</b>
     <div class="row"><label class="f grow"><span>기본 업로드 몇 개 이상</span><input type="number" id="rUp" min="0" value="${r.uploads}"></label>
       <label class="f grow"><span>레터 미션 몇 개 이상 (0 = 안 봄)</span><input type="number" id="rLt" min="0" value="${r.letters}"></label></div>
+    <label class="f"><span>MY RE:MATE ‘계정 셋팅 미션’으로 쓸 레터</span><select id="rSetup">${[...new Set([setupLetterNo(c), ...S.data.letters.map((l) => l.number).filter(Boolean)])].sort((x, y) => x - y).map((n) => { const l = S.data.letters.find((x) => x.number === n); return `<option value="${n}" ${n === setupLetterNo(c) ? 'selected' : ''}>${letterNoLabel(n)}${l ? ' · ' + esc(l.title) : ''}</option>`; }).join('')}</select><small>이 레터의 미션(제목이 [선택]으로 시작하는 건 빼고)을 모두 체크하면 🌱 STARTER 등급·START 배지를 받아요.</small></label>
     <hr class="soft"><b>소개 화면 문구</b> <span class="tiny muted">(로그인 안 한 사람도 보는 화면)</span>
     <label class="f"><span>한 줄 소개</span><input type="text" id="iTag" value="${esc(it.tagline)}"></label>
     <label class="f"><span>미션 (한 줄에 하나)</span><textarea id="iMis">${esc(it.missions.join('\n'))}</textarea></label>
@@ -1719,7 +2094,7 @@ function adminSettings(body) {
     const rewards = $('#iRew').value.split('\n').map((x) => x.trim()).filter(Boolean).map((x) => { const [t, ...d] = x.split('|'); return { title: t.trim(), desc: d.join('|').trim() }; });
     const patch = {
       name: $('#sName').value.trim(), start_date: $('#sStart').value, weeks, uploads_per_week: up, status: $('#sStatus').value,
-      completion_rule: { ...(c.completion_rule || {}), uploads_required: Number($('#rUp').value), letter_missions_required: Number($('#rLt').value) },
+      completion_rule: { ...(c.completion_rule || {}), uploads_required: Number($('#rUp').value), letter_missions_required: Number($('#rLt').value), setup_letter: Number($('#rSetup').value) || GROWTH.defaultSetupLetter },
       intro: { ...(c.intro || {}), tagline: $('#iTag').value.trim(), missions: $('#iMis').value.split('\n').map((x) => x.trim()).filter(Boolean), note: $('#iNote').value.trim(), rewards },
     };
     const topics = $('#iTopics').value.trim();

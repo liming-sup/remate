@@ -374,3 +374,81 @@ table.board .nick button{all:unset;cursor:pointer;color:var(--ink);text-decorati
 @media (min-width:600px){.helpcard.main .t small{padding-right:110px}.helpcard.main img{width:104px;right:18px}}
 .ghero img{width:96px;margin-top:6px}
 .ghero h1{margin-bottom:0}
+
+/* ---------- MY RE:MATE (성장 기록) ---------- */
+.eyebrow{display:inline-block;font-size:12px;font-weight:800;letter-spacing:.6px;color:var(--brown)}
+.mycard{display:block;margin:0 0 12px;padding:12px 16px 12px;border-radius:var(--r);border:1.5px solid #F3D6C4;background:var(--peach-l);text-decoration:none;color:inherit;box-shadow:var(--shadow);-webkit-tap-highlight-color:transparent;transition:transform .08s}
+.mycard:active{transform:scale(.985)}
+.mycard .go{font-size:13px;font-weight:800;color:var(--pink-d);white-space:nowrap}
+.mycard .mylv{display:flex;align-items:center;gap:10px;margin:6px 0 8px}
+.mycard .mylv .ic{font-size:30px;line-height:1;flex:none}
+.mycard .mylv b{display:block;font-family:Jua,sans-serif;font-weight:400;font-size:20px;letter-spacing:.4px;line-height:1.2}
+.mycard .mylv small{display:block;color:var(--ink2);font-size:13px}
+.mycard .nx{display:block;margin-top:6px;font-size:13px;font-weight:700;color:var(--ink2)}
+.lvcard{text-align:center;background:linear-gradient(180deg,var(--pink-ll),#fff 70%);border-color:#F8D3D8}
+.lvbig{display:flex;flex-direction:column;align-items:center;gap:2px;margin:6px 0 2px}
+.lvbig .ic{font-size:52px;line-height:1.1}
+.lvbig b{font-family:Jua,sans-serif;font-weight:400;font-size:32px;letter-spacing:1px;color:var(--pink-d)}
+.lvmsg{margin:0;color:var(--ink2);font-weight:600}
+.lvsteps{list-style:none;display:grid;grid-template-columns:repeat(5,1fr);gap:4px;margin:16px 0 4px;padding:0}
+.lvsteps li{display:flex;flex-direction:column;align-items:center;gap:2px;opacity:.35;filter:grayscale(1)}
+.lvsteps li span{font-size:22px;line-height:1.2}
+.lvsteps li small{font-size:10px;font-weight:800;letter-spacing:.2px;color:var(--ink2);white-space:nowrap}
+.lvsteps li.on{opacity:1;filter:none}
+.lvsteps li.cur span{transform:scale(1.15)}
+.lvsteps li.cur small{color:var(--pink-d)}
+.lvnext{margin-top:12px;text-align:left}
+.lvnext b{font-size:14px}
+.lvnext .n{font-size:13px;font-weight:800;color:var(--pink-d);white-space:nowrap}
+.lvnext .bar{margin-top:6px}
+.nextgoal{margin-top:14px;border-color:#F6C3C8;border-width:2px}
+.nextgoal .ngt{display:block;font-size:18px;line-height:1.4;margin-top:4px}
+.nextgoal .btn{width:100%}
+@media (min-width:600px){.nextgoal .btn{width:auto}}
+.statgrid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+@media (min-width:700px){.statgrid{grid-template-columns:repeat(4,1fr)}}
+.scard{display:flex;flex-direction:column;gap:2px;padding:14px;border-radius:var(--r-s);background:#fff;border:1.5px solid var(--line);box-shadow:var(--shadow);min-width:0}
+.scard .ic{font-size:22px;line-height:1.2}
+.scard b{font-size:26px;line-height:1.2;color:var(--ink)}
+.scard b small{font-size:14px;margin-left:2px;color:var(--ink2)}
+.scard b.date{font-size:18px;padding:5px 0 3px}
+.scard > span:last-child{font-size:12px;color:var(--mute);font-weight:600}
+.minirow{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:14px}
+.minirow > div{padding:10px 12px;border-radius:var(--r-s);background:#FCFAF9}
+.minirow b{display:block;font-size:15px;margin-top:2px}
+.wkdots{display:flex;gap:6px;margin-top:10px;flex-wrap:wrap}
+.wkdots span{padding:3px 10px;border-radius:999px;background:#F2F0EE;color:#9A918B;font-size:12px;font-weight:800}
+.wkdots span.on{background:#FDE8E0;color:#C4532E}
+.wkdots span.cur{outline:1.5px solid var(--pink);outline-offset:1px}
+.badges{display:grid;grid-template-columns:repeat(2,1fr);gap:10px}
+@media (min-width:600px){.badges{grid-template-columns:repeat(3,1fr)}}
+.badge{display:flex;flex-direction:column;align-items:center;text-align:center;gap:2px;padding:14px 10px;border-radius:var(--r-s);border:1.5px dashed #E8DCD9;background:#FAF8F7;color:#9A918B}
+.badge .bi{font-size:30px;line-height:1.2;filter:grayscale(1);opacity:.4}
+.badge b{font-size:13px;letter-spacing:.4px}
+.badge small{font-size:12px;line-height:1.4}
+.badge.on{border:1.5px solid #F8D3D8;background:var(--pink-ll);color:var(--ink)}
+.badge.on .bi{filter:none;opacity:1}
+.badge.on small{color:var(--pink-d);font-weight:700}
+
+/* 축하 팝업 */
+.sheet.celebrate{text-align:center}
+.achv .aic{font-size:56px;line-height:1.1;margin:4px 0 8px;animation:pop .5s ease-out}
+.achv.big .aic{font-size:72px}
+.achv h3{font-size:24px;color:var(--pink-d);margin-bottom:10px}
+.achv .abody{margin:0;color:var(--ink2);font-size:15px;line-height:1.7}
+.achv .anum{margin:14px auto 0;padding:10px 14px;border-radius:var(--r-s);background:var(--peach-l);font-weight:700;max-width:320px}
+.achv .anum b{color:var(--pink-d);font-size:20px}
+.achv .aprog{margin:14px auto 0;max-width:320px;text-align:left;font-weight:800;font-size:14px}
+.achv .aprog .bar{margin-top:6px}
+.atags{display:flex;flex-wrap:wrap;justify-content:center;gap:8px;margin-top:14px}
+.atag{display:inline-flex;flex-direction:column;align-items:center;padding:8px 14px;border-radius:var(--r-s);font-size:14px;font-weight:800}
+.atag.lv{background:var(--pink-l);color:var(--pink-d);justify-content:center}
+.atag.bd{background:var(--brown-l);color:var(--brown)}
+.atag.bd > span{font-size:11px;font-weight:700;opacity:.8}
+.atag.bd small{font-size:11px;font-weight:700;opacity:.8}
+.areward{margin-top:16px;padding:14px;border-radius:var(--r-s);background:var(--pink-ll);border:1.5px solid #F8D3D8}
+.areward .btn{margin-top:10px}
+.confetti{position:fixed;inset:0;z-index:60;pointer-events:none;overflow:hidden}
+.confetti i{position:absolute;top:-12px;width:8px;height:12px;border-radius:2px;animation:fall 2.2s ease-in forwards;will-change:transform}
+@keyframes fall{to{transform:translate(var(--x),105vh) rotate(var(--r));opacity:.2}}
+@media (prefers-reduced-motion:reduce){.achv .aic{animation:none}}
