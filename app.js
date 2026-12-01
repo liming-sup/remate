@@ -669,7 +669,6 @@ function renderBoard() {
       </tbody></table>` : '';
   }
   $('#app').innerHTML = `
-  ${helpCardsHtml()}
   <div class="sec-title" style="margin-top:6px"><h2>👀 전체 리메이트 현황</h2><span class="sub">${people.length}명 참여 중</span></div>
   <div class="tabs"><button data-tab="upload" class="${S.boardTab === 'upload' ? 'on' : ''}">기본 업로드</button><button data-tab="letter" class="${S.boardTab === 'letter' ? 'on' : ''}">레터 미션</button></div>
   <div class="row between" style="margin-bottom:8px"><span class="small muted">닉네임을 누르면 주차별 현황을 볼 수 있어요.</span>
@@ -678,7 +677,6 @@ function renderBoard() {
     : '<div class="empty">아직 닉네임을 정한 참가자가 없어요.</div>'}
   <div class="legend"><span><span class="cell cf">2/2</span> 달성</span><span><span class="cell cp">1/2</span> 진행 중</span><span><span class="cell c0">0/2</span> 아직</span>${S.boardTab === 'upload' ? '<span>🏅 완주 확정</span>' : ''}</div>
   <p class="tiny muted" style="margin-top:12px">참가자가 직접 체크한 기록이에요. 다른 리메이트의 기록은 볼 수만 있어요.</p>`;
-  bindHelpCards();
   $$('[data-tab]').forEach((b) => (b.onclick = () => { S.boardTab = b.dataset.tab; renderBoard(); }));
   $('#sortSel').onchange = (e) => { S.boardSort = e.target.value; renderBoard(); };
   $$('[data-p]').forEach((b) => (b.onclick = () => openPersonSheet(b.dataset.p)));
@@ -1620,7 +1618,7 @@ function letterForm(l, after) {
 
 /* ---------------- 도움말 카드 + 첫 셋팅 가이드 ---------------- */
 function topicsUrl() { const u = S.cohort && S.cohort.intro && S.cohort.intro.topics_url; return u && /^https?:\/\//i.test(u) ? u : ''; }
-/* 현황판 맨 위 도움말 카드 3개. opt.only = 'guide' 이면 초보 가이드 카드만 */
+/* 홈 맨 위 도움말 카드 3개(현황판에는 안 씀). opt.only = 'guide' 이면 초보 가이드 카드만 */
 function helpCardsHtml(opt = {}) {
   const main = `<a class="helpcard main" href="#/guide">
       <span class="t"><span class="chip">첫 셋팅 가이드</span>
@@ -2076,7 +2074,7 @@ function adminSettings(body) {
     <label class="f"><span>한 줄 소개</span><input type="text" id="iTag" value="${esc(it.tagline)}"></label>
     <label class="f"><span>미션 (한 줄에 하나)</span><textarea id="iMis">${esc(it.missions.join('\n'))}</textarea></label>
     <label class="f"><span>팁 한 줄</span><input type="text" id="iNote" value="${esc(it.note)}"></label>
-    <label class="f"><span>콘텐츠 주제 모음집 링크 (노션·드라이브 등)</span><input type="url" id="iTopics" value="${esc((c.intro && c.intro.topics_url) || '')}" placeholder="https://..."><small>현황판 맨 위 ‘💡 뭘 올려야 할지 모르겠다면?’ 카드가 이 주소로 열려요. 비워 두면 ‘곧 공유돼요’로 보여요. 참여 링크가 있는 사람에게만 보여요.</small></label>
+    <label class="f"><span>콘텐츠 주제 모음집 링크 (노션·드라이브 등)</span><input type="url" id="iTopics" value="${esc((c.intro && c.intro.topics_url) || '')}" placeholder="https://..."><small>홈 화면 ‘💡 뭘 올려야 할지 모르겠다면?’ 카드가 이 주소로 열려요. 비워 두면 ‘곧 공유돼요’로 보여요. 참여 링크가 있는 사람에게만 보여요.</small></label>
     <label class="f"><span>완주 혜택 (한 줄에 하나, “대상 | 혜택”)</span><textarea id="iRew">${esc(it.rewards.map((x) => `${x.title} | ${x.desc}`).join('\n'))}</textarea></label>
     <div class="err" id="sErr"></div>
     <button class="btn" id="sSave" style="margin-top:8px">설정 저장</button>
