@@ -85,6 +85,11 @@ const ERR = {
   room_key_invalid: '참여 링크가 바뀌었어요. 단톡방 공지의 새 링크로 다시 열어 주세요.',
   cohort_readonly: '운영이 끝나 읽기 전용이에요.',
   invalid_date: '이 주차 기간 안, 오늘까지의 날짜만 고를 수 있어요.',
+  invalid_link: '인스타 게시물 링크를 넣어 주세요. 게시물의 ⋯ → 링크 복사로 복사한 주소면 돼요.',
+  link_taken: '이미 등록된 게시물 링크예요. 다른 게시물의 링크인지 확인해 주세요.',
+  link_required: '이제 게시물 링크를 넣어야 체크돼요. 화면을 새로고침한 뒤 다시 해 주세요.',
+  post_not_found: '게시물 기록을 찾지 못했어요. 새로고침해 주세요.',
+  too_many_posts: '추가 업로드는 40개까지 기록할 수 있어요.',
   mission_hidden: '아직 공개되지 않은 미션이에요.',
   not_participant: '현황판에 등록된 참가자만 체크할 수 있어요.',
   forbidden: '권한이 없어요.',
@@ -205,18 +210,19 @@ async function loadCohortData() {
   const c = S.cohort;
   if (!c || !canSee()) { S.data = null; return; }
   const cid = c.id;
-  const [missions, letters, participants, notices, ach] = await Promise.all([
+  const [missions, letters, participants, notices, ach, posts] = await Promise.all([
     selectAll('missions', (q) => q.eq('cohort_id', cid).order('week').order('sort_order')),
     selectAll('letters', (q) => q.eq('cohort_id', cid).order('week').order('sort_order').order('published_on')),
     selectAll('participants', (q) => q.eq('cohort_id', cid)),
     selectAll('notices', (q) => q.eq('cohort_id', cid).order('pinned', { ascending: false }).order('created_at', { ascending: false })),
     selectAll('achievements', (q) => q.eq('cohort_id', cid)).catch((e) => { console.warn(e); return null; }),
+    selectAll('posts', (q) => q.eq('cohort_id', cid).order('posted_on')).catch((e) => { console.warn(e); return []; }),
   ]);
   const pids = new Set(participants.map((p) => p.id));
   const mids = missions.map((m) => m.id);
   let checks = [];
   if (mids.length) checks = (await selectAll('checks', (q) => q.in('mission_id', mids))).filter((k) => pids.has(k.participant_id));
-  S.data = { missions, letters, participants, checks, notices, achRows: ach };
+  S.data = { missions, letters, participants, checks, notices, achRows: ach, posts };
   index();
 }
 function index() {
@@ -226,7 +232,21 @@ function index() {
   for (const k of D.checks) (D.check[k.participant_id] ||= {})[k.mission_id] = k;
   D.ach = null;  // 표를 못 읽으면 null → 팝업·기록 기능만 쉬고 나머지는 그대로
   if (D.achRows) { D.ach = {}; for (const a of D.achRows) (D.ach[a.participant_id] ||= {})[a.code] = a; }
+  indexPosts();
 }
+/* 게시물 링크: 주차 칸(slot) 것과 추가 업로드(extra)를 나눠 둔다 */
+function indexPosts() {
+  const D = S.data;
+  D.slotPost = {}; D.extras = {};
+  for (const x of D.posts || []) {
+    if (x.mission_id) (D.slotPost[x.participant_id] ||= {})[x.mission_id] = x;
+    else (D.extras[x.participant_id] ||= []).push(x);
+  }
+  for (const k in D.extras) D.extras[k].sort((a, b) => a.posted_on.localeCompare(b.posted_on));
+}
+function slotPost(pid, mid) { return (S.data.slotPost[pid] || {})[mid] || null; }
+function extrasOf(pid, week) { return (S.data.extras[pid] || []).filter((x) => !week || x.week === week); }
+function linkChip(url) { return `<a class="plink" href="${esc(url)}" target="_blank" rel="noopener" onclick="event.stopPropagation()">🔗 게시물</a>`; }
 /* 참가자가 볼 수 있는 미션(관리자는 비공개도 데이터에 있으니 여기서 거른다) */
 function visibleMissions(kind, week) {
   const D = S.data;
@@ -445,8 +465,11 @@ function checkItemHtml(mission, pid, opt = {}) {
   const [ws] = weekRange(c, mission.week);
   const locked = mission.kind === 'upload' && ws > today && !done;
   const ro = opt.readonly || (c.status !== 'active' && !S.me.is_admin);
+  const post = mission.kind === 'upload' ? slotPost(pid, mission.id) : null;
+  const showLink = !opt.readonly || S.me.is_admin;
   const sub = mission.kind === 'upload'
-    ? (done ? '' : locked ? `${md(ws)}부터 체크할 수 있어요` : '올리고 단톡방 인증 후 체크')
+    ? (done ? (post ? (showLink ? linkChip(post.url) : '') : (ro || opt.readonly ? '' : '<span class="needlink">🔗 눌러서 게시물 링크를 추가해 주세요</span>'))
+      : locked ? `${md(ws)}부터 체크할 수 있어요` : '올리고 링크와 함께 체크')
     : (mission.detail ? esc(mission.detail) : '');
   return `<li class="check ${done ? 'done' : ''} ${locked ? 'locked' : ''} ${ro ? 'readonly' : ''}" data-mission="${mission.id}" ${locked || ro ? '' : 'role="button" tabindex="0"'}>
     <span class="box">${CHECK_SVG}</span>
@@ -475,19 +498,20 @@ async function onCheckTap(el, pid, after) {
       <h3>WEEK ${m.week} · ${esc(m.title)}</h3>
       <p class="small muted" style="margin:0">${md(ws)}~${md(we)} 사이에 올린 게시물이면 돼요. 요일은 상관없어요.</p>
       <label class="f"><span>인스타에 업로드한 날짜</span><input type="date" id="upDate" value="${def}" min="${ws}" max="${max}"></label>
+      ${linkFieldHtml(slotPost(pid, m.id))}
       ${done ? '' : '<p class="notecard" style="margin-top:12px">💌 카카오톡 단톡방에 게시물 링크 인증도 잊지 마세요!</p>'}
       <div class="err" id="upErr"></div>
       <div class="actions">${done
-        ? '<button class="btn danger" data-a="un">체크 해제</button><button class="btn" data-a="save">날짜 저장</button>'
+        ? '<button class="btn danger" data-a="un">체크 해제</button><button class="btn" data-a="save">저장</button>'
         : '<button class="btn ghost" data-a="cancel">취소</button><button class="btn" data-a="save">완료 체크</button>'}</div>`);
     const bind = (a, fn) => { const b = sh.querySelector(`[data-a=${a}]`); if (b) b.onclick = fn; };
     bind('cancel', closeSheet);
     bind('save', async () => {
       const d = $('#upDate').value;
       if (!d) { $('#upErr').textContent = '날짜를 골라 주세요.'; return; }
-      await doCheck(m, pid, true, d, el, after, $('#upErr'));
+      await doUpload({ m, pid, date: d, url: $('#upLink').value, after, errEl: $('#upErr') });
     });
-    bind('un', async () => { await doCheck(m, pid, false, null, el, after, $('#upErr')); });
+    bind('un', async () => { await removeUpload({ m, pid, after, errEl: $('#upErr') }); });
   } else {
     if (!done) return doCheck(m, pid, true, null, el, after);
     const sh = openSheet(`<h3>${esc(m.title)}</h3><p class="muted small">${md(k.done_date)}에 완료 체크했어요. 체크를 해제할까요?</p>
@@ -518,6 +542,97 @@ async function doCheck(m, pid, done, date, el, after, errEl) {
   } catch (e) {
     if (errEl) errEl.textContent = errMsg(e); else toast(errMsg(e), { err: true });
   } finally { S.checking = false; }
+}
+function linkFieldHtml(post) {
+  return `<label class="f"><span>게시물 링크${S.me.is_admin ? ' (관리자는 비워도 돼요)' : ''}</span>
+    <input type="url" id="upLink" inputmode="url" autocomplete="off" placeholder="https://www.instagram.com/reel/..." value="${esc(post ? post.url : '')}">
+    <small>인스타 게시물의 ⋯(또는 공유) → 링크 복사 후 붙여 넣어 주세요.</small></label>`;
+}
+/* 업로드 저장: m(주차 칸) 또는 post(추가 업로드 수정) 또는 둘 다 없음(새 추가 업로드) */
+async function doUpload({ m, post, pid, date, url, after, errEl }) {
+  const before = progressOf(pid);
+  const wasDone = m ? isDone(pid, m.id) : !!post;
+  url = (url || '').trim();
+  if (!url && !(S.me.is_admin && m)) { if (errEl) errEl.textContent = '게시물 링크를 넣어 주세요.'; return; }
+  S.checking = true;
+  try {
+    const D = S.data;
+    let r;
+    if (!url) r = await rpc('set_check', { p_mission: m.id, p_participant: pid, p_done: true, p_date: date, p_device: DEVICE });
+    else r = await rpc('submit_upload', { p_participant: pid, p_url: url, p_date: date, p_mission: m ? m.id : null, p_post: post ? post.id : null, p_device: DEVICE });
+    if (m) {
+      const cur = (D.check[pid] ||= {})[m.id] || { participant_id: pid, mission_id: m.id };
+      cur.done = true; cur.done_date = r.done_date || date; cur.updated_at = new Date().toISOString();
+      D.check[pid][m.id] = cur;
+      if (!D.checks.includes(cur)) D.checks.push(cur);
+    }
+    if (r.post_id) {
+      let x = D.posts.find((y) => y.id === r.post_id);
+      if (!x) { x = { id: r.post_id, participant_id: pid, mission_id: m ? m.id : null }; D.posts.push(x); }
+      x.url = r.url; x.posted_on = m ? (r.done_date || date) : date; x.week = m ? m.week : weekOfDate(S.cohort, date);
+      indexPosts();
+    }
+    closeSheet();
+    if (after) after(m ? m.id : null);
+    if (wasDone) { toast('저장했어요'); return; }
+    const newEl = m ? $(`.check[data-mission="${m.id}"]`) : $(`.check[data-post="${r.post_id}"]`);
+    if (newEl) { newEl.classList.add('pop'); sparkle(newEl.querySelector('.box')); }
+    const added = pid === myPid() ? await syncGrowth(pid, 'action') : null;
+    if (added) showAchievements(added);
+    else if (m) celebrate(m, pid, before);
+    else toast('추가 업로드도 기록했어요! 꾸준함 최고 💗', { img: 'liming_upload' });
+  } catch (e) {
+    if (errEl) errEl.textContent = errMsg(e); else toast(errMsg(e), { err: true });
+  } finally { S.checking = false; }
+}
+async function removeUpload({ m, post, pid, after, errEl }) {
+  try {
+    await rpc('remove_upload', { p_participant: pid, p_mission: m ? m.id : null, p_post: post ? post.id : null, p_device: DEVICE });
+    const D = S.data;
+    if (m) { const k = D.check[pid] && D.check[pid][m.id]; if (k) { k.done = false; k.done_date = null; } D.posts = D.posts.filter((x) => !(x.participant_id === pid && x.mission_id === m.id)); }
+    else D.posts = D.posts.filter((x) => x.id !== post.id);
+    indexPosts();
+    closeSheet(); if (after) after(); toast(m ? '체크를 해제했어요' : '추가 업로드 기록을 지웠어요');
+  } catch (e) { if (errEl) errEl.textContent = errMsg(e); else toast(errMsg(e), { err: true }); }
+}
+/* 추가 업로드: 주 2개 말고 더 올린 게시물(MY 누적 콘텐츠에 더해짐, 완주 계산엔 안 들어감) */
+function extrasHtml(pid, w, ro) {
+  const c = S.cohort;
+  const [ws, we] = weekRange(c, w);
+  const xs = extrasOf(pid, w);
+  const open = !ro && ws <= kstToday();
+  return `${xs.length ? `<ul class="checklist" style="margin-top:6px">${xs.map((x) => `
+      <li class="check done extra" data-post="${x.id}" ${ro ? '' : 'role="button" tabindex="0"'}><span class="box">${CHECK_SVG}</span>
+        <span class="txt"><b>추가 업로드</b><small>${linkChip(x.url)}</small></span><span class="when">${md(x.posted_on)} 업로드</span></li>`).join('')}</ul>` : ''}
+    ${open ? `<button class="btn soft sm block" id="addExtra" style="margin-top:10px">＋ 추가 업로드 기록하기</button>
+      <p class="tiny muted center" style="margin:6px 0 0">이번 주 ${c.uploads_per_week}개보다 더 올렸다면 여기에! MY RE:MATE 누적 콘텐츠에 더해져요.</p>` : ''}`;
+}
+function openExtraSheet(pid, post, w, after) {
+  const c = S.cohort;
+  const today = kstToday();
+  const [ws, we] = weekRange(c, w);
+  const max = S.me.is_admin ? we : (we < today ? we : today);
+  const def = post ? post.posted_on : (today >= ws && today <= we ? today : max);
+  const sh = openSheet(`<h3>WEEK ${w} · 추가 업로드</h3>
+    <p class="small muted" style="margin:0">주 ${c.uploads_per_week}개 미션과 별개로 더 올린 게시물이에요. 완주 기준(주 ${c.uploads_per_week}개)은 그대로예요.</p>
+    <label class="f"><span>인스타에 업로드한 날짜</span><input type="date" id="upDate" value="${def}" min="${ws}" max="${max}"></label>
+    ${linkFieldHtml(post).replace(' (관리자는 비워도 돼요)', '')}
+    <div class="err" id="upErr"></div>
+    <div class="actions">${post ? '<button class="btn danger" data-a="del">기록 지우기</button><button class="btn" data-a="save">저장</button>'
+      : '<button class="btn ghost" data-a="cancel">취소</button><button class="btn" data-a="save">기록하기</button>'}</div>`);
+  const bind = (a, fn) => { const b = sh.querySelector(`[data-a=${a}]`); if (b) b.onclick = fn; };
+  bind('cancel', closeSheet);
+  bind('save', () => { const d = $('#upDate').value; if (!d) return ($('#upErr').textContent = '날짜를 골라 주세요.'); doUpload({ post, pid, date: d, url: $('#upLink').value, after, errEl: $('#upErr') }); });
+  bind('del', () => removeUpload({ post, pid, after, errEl: $('#upErr') }));
+}
+function bindExtras(root, pid, w, after) {
+  const add = $('#addExtra', root);
+  if (add) add.onclick = () => openExtraSheet(pid, null, w, after);
+  $$('.check.extra[role=button]', root).forEach((el) => {
+    const go = () => openExtraSheet(pid, S.data.posts.find((x) => x.id === el.dataset.post), w, after);
+    el.onclick = go;
+    el.onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); go(); } };
+  });
 }
 function celebrate(m, pid, before) {
   const p = progressOf(pid);
@@ -574,7 +689,9 @@ function renderHome(me) {
   ${crewHtml(pid, w)}
 
   <div class="sec-title"><h2>📸 기본 업로드 미션</h2><span class="sub">이번 주 아무 요일에나 ${c.uploads_per_week}개</span></div>
-  <div class="card"><ul class="checklist" id="upList">${ups.map((m) => checkItemHtml(m, pid)).join('')}</ul></div>
+  <div class="card">${(() => { const miss = visibleMissions('upload').filter((m) => isDone(pid, m.id) && !slotPost(pid, m.id)).length; return miss && !ro ? `<div class="notecard" style="margin-bottom:10px">🔗 링크가 빠진 업로드가 ${miss}개 있어요. 체크한 칸을 눌러 게시물 링크를 넣어 주세요.</div>` : ''; })()}
+    <ul class="checklist" id="upList">${ups.map((m) => checkItemHtml(m, pid)).join('')}</ul>
+    <div id="extraBox">${extrasHtml(pid, w, ro)}</div></div>
 
   <div class="sec-title"><h2>💌 리메이트 레터 미션</h2><span class="sub">WEEK ${w}</span></div>
   <div class="card" id="letList">${groups.length ? groups.map(({ letter, missions }) => `
@@ -596,7 +713,7 @@ function renderHome(me) {
   bindNotices(); bindHelpCards();
   $('#wPrev').onclick = () => { S.viewWeek = Math.max(1, w - 1); renderHome(me); };
   $('#wNext').onclick = () => { S.viewWeek = Math.min(c.weeks, w + 1); renderHome(me); };
-  if (!ro) bindChecks($('#app'), pid, () => renderHome(me));
+  if (!ro) { bindChecks($('#upList'), pid, () => renderHome(me)); bindChecks($('#letList'), pid, () => renderHome(me)); bindExtras($('#extraBox'), pid, w, () => renderHome(me)); }
   bindViewers($('#app'), pid, () => renderHome(me));
   const more = $('#crewMore');
   if (more) more.onclick = () => { S.crewOpen = !S.crewOpen; renderHome(me); };
@@ -816,12 +933,13 @@ function growthStats(pid, hist) {
   const prev = (hist || []).filter((h) => h.cohort_id !== c.id);
   const sum = (k) => prev.reduce((n, h) => n + Number(h[k] || 0), 0);
   const upNow = doneCount(pid, ups);
+  const extraNow = S.data.extras ? extrasOf(pid).length : 0;
   const ltNow = doneCount(pid, lets);
   const reqDone = doneCount(pid, req);
   const wkUps = cw >= 1 && cw <= c.weeks ? ups.filter((m) => m.week === cw) : [];
   const active = c.status === 'active';
   return {
-    contents: upNow + sum('uploads'),
+    contents: upNow + extraNow + sum('uploads'),
     letters: ltNow + sum('letters'),
     cohorts: 1 + prev.length,
     startDate: [c.start_date, ...prev.map((h) => h.start_date)].sort()[0],
@@ -832,7 +950,7 @@ function growthStats(pid, hist) {
     lettersOpen: active ? lets.filter((m) => !isDone(pid, m.id)).length : 0,
     streak: best, streakNow: now, weeks,
     openSlots: active ? ups.filter((m) => !isDone(pid, m.id) && weekRange(c, m.week)[0] <= today).length : 0,
-    cur: { week: cw, up: upNow, upGoal: rule(c).uploads, lt: reqDone, ltTotal: req.length, optDone: ltNow - reqDone,
+    cur: { week: cw, up: upNow, extra: extraNow, upGoal: rule(c).uploads, lt: reqDone, ltTotal: req.length, optDone: ltNow - reqDone,
       weekUp: doneCount(pid, wkUps), weekGoal: c.uploads_per_week },
     prevCodes: new Set(prev.flatMap((h) => h.codes || [])),
   };
@@ -1103,7 +1221,8 @@ async function renderMe(me) {
 
   <div class="sec-title"><h2>🏃 이번 챌린지</h2><span class="sub">${esc(c.name)}</span></div>
   <div class="card">
-    <div class="stat"><div class="lbl"><span>콘텐츠</span><span class="n">${st.cur.up} / ${st.cur.upGoal}</span></div><div class="bar"><i style="--w:${pct(st.cur.up, st.cur.upGoal)}%"></i></div></div>
+    <div class="stat"><div class="lbl"><span>콘텐츠</span><span class="n">${st.cur.up} / ${st.cur.upGoal}</span></div><div class="bar"><i style="--w:${pct(st.cur.up, st.cur.upGoal)}%"></i></div>
+      ${st.cur.extra ? `<div class="tiny muted" style="margin-top:4px">+ 추가 업로드 ${st.cur.extra}개 (누적 콘텐츠에 포함)</div>` : ''}</div>
     <div class="stat"><div class="lbl"><span>LETTER 미션</span><span class="n">${st.cur.ltTotal ? `${st.cur.lt} / ${st.cur.ltTotal}` : '아직 없음'}</span></div><div class="bar brown"><i style="--w:${pct(st.cur.lt, st.cur.ltTotal)}%"></i></div>
       ${st.cur.optDone ? `<div class="tiny muted" style="margin-top:4px">+ 선택 미션 ${st.cur.optDone}개 완료</div>` : ''}</div>
     <div class="minirow">
@@ -1156,7 +1275,7 @@ function roomLink() { return S.admin && S.admin.secret ? `${SITE_URL}#/?k=${S.ad
 function roomMsg() {
   return `[${S.cohort.name}] 미션 현황판 💗\n${roomLink()}\n\n1) 링크를 열고 내 닉네임을 골라 주세요 (처음 한 번만)\n2) 인스타 업로드 → 단톡방 링크 인증 → 현황판에서 체크!\n※ 다른 분 이름으로 체크하지 않게 조심해 주세요.`;
 }
-const ADMIN_TABS = [['stats', '현황·통계'], ['people', '참가자'], ['letters', '레터·미션'], ['notices', '공지'], ['awards', '완주·시상'], ['logs', '체크 기록'], ['settings', '기수 설정']];
+const ADMIN_TABS = [['stats', '현황·통계'], ['people', '참가자'], ['insta', '인스타 지표'], ['letters', '레터·미션'], ['notices', '공지'], ['awards', '완주·시상'], ['logs', '체크 기록'], ['settings', '기수 설정']];
 
 async function renderAdmin(tab) {
   if (!S.data) await loadCohortData();
@@ -1170,7 +1289,7 @@ async function renderAdmin(tab) {
     <div id="adminBody"></div>`;
   if ($('#cohortSel')) $('#cohortSel').onchange = async (e) => { LS.set('remate-admin-cohort', e.target.value); S.cohort = S.cohorts.find((x) => x.id === e.target.value); S.data = null; S.admin = null; S.viewWeek = null; render(); };
   const body = $('#adminBody');
-  const fn = { stats: adminStats, people: adminPeople, letters: adminLetters, notices: adminNotices, awards: adminAwards, logs: adminLogs, settings: adminSettings }[tab] || adminStats;
+  const fn = { stats: adminStats, people: adminPeople, insta: adminInsta, letters: adminLetters, notices: adminNotices, awards: adminAwards, logs: adminLogs, settings: adminSettings }[tab] || adminStats;
   await fn(body);
 }
 
@@ -1309,7 +1428,7 @@ function adminPeople(body) {
     return `<div class="pcard ${p.status === 'inactive' ? 'inactive' : ''}" data-id="${p.id}">
       <div class="row between"><span class="name">${esc(p.nickname)}</span>
         <span class="row">${p.joined_by === 'self' ? '<span class="chip brown">직접 추가</span>' : ''}<span class="chip ${p.status === 'approved' ? 'ok' : 'gray'}">${p.status === 'approved' ? '참여 중' : '비활성'}</span></span></div>
-      <div class="meta">${a.label ? esc(a.label) + ' · ' : ''}등록 ${dt(p.created_at)}</div>
+      <div class="meta">${a.ig_handle ? `<a href="https://www.instagram.com/${esc(a.ig_handle)}/" target="_blank" rel="noopener">@${esc(a.ig_handle)}</a> · ` : '<span class="needlink">인스타 아이디 없음</span> · '}${a.label ? esc(a.label) + ' · ' : ''}등록 ${dt(p.created_at)}</div>
       <div class="meta">업로드 ${g.up}/${r.uploads} · 레터 ${g.lt}/${g.ltTotal}</div>
       <div class="meta">${gr.level.icon} ${esc(gr.level.name)} · 배지 ${MILESTONES.filter((m) => m.badge && gr.earned.has(m.code)).map((m) => `<span title="${esc(m.badge.name)}">${m.badge.icon}</span>`).join('') || '아직 없음'}</div>
       <div class="acts">
@@ -1353,6 +1472,60 @@ function adminPeople(body) {
     }));
   });
 }
+/* ---- 인스타 지표(관리자만): 프로필 캡처 + 게시물별 공개 숫자(매일 이 맥에서 수집) ---- */
+function fmtN(n) { return n == null ? '–' : Number(n).toLocaleString('ko-KR'); }
+function fmtD(a, b) { if (a == null || b == null || a === b) return ''; const d = a - b; return `<span class="dlt ${d > 0 ? 'up' : 'down'}">${d > 0 ? '+' : ''}${d.toLocaleString('ko-KR')}</span>`; }
+async function adminInsta(body) {
+  const c = S.cohort;
+  body.innerHTML = '<div class="loading">불러오는 중…</div>';
+  const metrics = await selectAll('post_metrics', (q) => q.select('*, posts!inner(cohort_id)').eq('posts.cohort_id', c.id).order('fetched_on', { ascending: false }));
+  const byPost = {};
+  for (const x of metrics) (byPost[x.post_id] ||= []).push(x);   // 최신 날짜가 앞
+  const pa = S.admin.pa;
+  const shots = Object.values(pa).map((a) => a.ig_profile && a.ig_profile.shot).filter(Boolean);
+  let signed = {};
+  if (shots.length) {
+    const { data } = await sb.storage.from('admin-private').createSignedUrls(shots, 3600);
+    for (const x of data || []) if (x.signedUrl) signed[x.path] = x.signedUrl;
+  }
+  const ps = approvedParticipants().sort((a, b) => a.nickname.localeCompare(b.nickname, 'ko'));
+  const last = metrics.length ? metrics.reduce((m, x) => (x.fetched_at > m ? x.fetched_at : m), metrics[0].fetched_at) : null;
+  const allPosts = S.data.posts || [];
+  const noHandle = ps.filter((p) => !(pa[p.id] && pa[p.id].ig_handle));
+  const sumOf = (pid, k) => allPosts.filter((x) => x.participant_id === pid).reduce((n, x) => n + ((byPost[x.id] && byPost[x.id][0] && byPost[x.id][0][k]) || 0), 0);
+  const sortKey = S.instaSort || 'name';
+  if (sortKey !== 'name') ps.sort((a, b) => sumOf(b.id, sortKey) - sumOf(a.id, sortKey));
+  body.innerHTML = `
+  <div class="card pink">
+    <div class="row between"><h2 style="font-size:17px">📈 인스타 지표 <span class="chip gray">관리자만 보여요</span></h2>
+      <select id="instaSort" style="width:auto;min-height:36px;padding:4px 10px;font-size:14px">
+        <option value="name" ${sortKey === 'name' ? 'selected' : ''}>가나다순</option><option value="views" ${sortKey === 'views' ? 'selected' : ''}>조회수 합</option>
+        <option value="likes" ${sortKey === 'likes' ? 'selected' : ''}>좋아요 합</option><option value="comments" ${sortKey === 'comments' ? 'selected' : ''}>댓글 합</option></select></div>
+    <p class="small muted" style="margin:6px 0 0">마지막 수집: <b>${last ? dt(last) : '아직 없음'}</b> · 게시물 링크 ${allPosts.length}개${noHandle.length ? ` · 인스타 아이디 없는 참가자 ${noHandle.length}명` : ''}</p>
+    <p class="tiny muted" style="margin:6px 0 0">운영자 맥에서 매일 오전 10시에 공개된 숫자만 모아요(맥이 꺼져 있던 날은 켜질 때). 릴스는 조회수·좋아요·댓글, 사진은 좋아요·댓글. 저장·공유 수는 인스타 정책상 계정 주인만 볼 수 있어 모으지 않아요. 비공개 계정·숨긴 좋아요는 '–'로 보여요.</p>
+  </div>
+  <div class="iglist">${ps.map((p) => {
+    const a = pa[p.id] || {};
+    const pr = a.ig_profile || {};
+    const posts = allPosts.filter((x) => x.participant_id === p.id).sort((x, y) => x.posted_on.localeCompare(y.posted_on));
+    const img = pr.shot && signed[pr.shot];
+    return `<div class="igcard">
+      <div class="ighead">
+        ${img ? `<a href="${esc(img)}" target="_blank" rel="noopener" class="igshot"><img src="${esc(img)}" alt="${esc(p.nickname)} 프로필 캡처" loading="lazy"></a>` : '<div class="igshot empty">캡처 없음</div>'}
+        <div class="grow"><b>${esc(p.nickname)}</b>
+          <div class="small">${a.ig_handle ? `<a href="https://www.instagram.com/${esc(a.ig_handle)}/" target="_blank" rel="noopener">@${esc(a.ig_handle)}</a>` : '<span class="needlink">인스타 아이디 없음 — 참가자 탭에서 수정</span>'}</div>
+          ${pr.followers != null ? `<div class="tiny muted">팔로워 ${fmtN(pr.followers)} · 게시물 ${fmtN(pr.posts)}${pr.captured_at ? ` · ${dt(pr.captured_at)} 캡처` : ''}</div>` : (pr.ok === false ? '<div class="tiny needlink">프로필을 못 찾았어요(아이디 확인)</div>' : '')}
+          <div class="tiny muted">합계 · 조회 ${fmtN(sumOf(p.id, 'views'))} · 좋아요 ${fmtN(sumOf(p.id, 'likes'))} · 댓글 ${fmtN(sumOf(p.id, 'comments'))}</div></div>
+      </div>
+      ${posts.length ? `<div class="tablewrap"><table class="igt"><thead><tr><th>올린 날</th><th>구분</th><th>조회</th><th>좋아요</th><th>댓글</th></tr></thead><tbody>${posts.map((x) => {
+        const ms = byPost[x.id] || []; const m0 = ms[0] || {}; const m1 = ms[1] || {};
+        return `<tr><td><a href="${esc(x.url)}" target="_blank" rel="noopener">${md(x.posted_on)} ↗</a></td><td>${x.mission_id ? `W${x.week}` : `W${x.week} 추가`}</td>
+          <td>${fmtN(m0.views)}${fmtD(m0.views, m1.views)}</td><td>${fmtN(m0.likes)}${fmtD(m0.likes, m1.likes)}</td><td>${fmtN(m0.comments)}${fmtD(m0.comments, m1.comments)}</td></tr>`; }).join('')}</tbody></table></div>`
+        : '<div class="tiny muted" style="margin-top:8px">아직 링크를 올린 게시물이 없어요.</div>'}
+    </div>`; }).join('')}</div>
+  <p class="tiny muted" style="margin-top:12px">↑ 옆 숫자는 하루 전 수집과의 차이예요. 이 숫자는 참가자 화면 어디에도 나오지 않아요.</p>`;
+  $('#instaSort').onchange = (e) => { S.instaSort = e.target.value; adminInsta(body); };
+}
 async function updParticipant(id, patch) {
   const { error } = await sb.from('participants').update(patch).eq('id', id);
   if (error) { toast(errMsg(error), { err: true }); throw error; }
@@ -1369,6 +1542,7 @@ function editParticipant(p, after) {
   const sh = openSheet(`<h3>참가자 수정</h3>
     <label class="f"><span>닉네임 (다른 참가자에게 보여요)</span><input type="text" id="eNick" maxlength="15" value="${esc(p.nickname)}"></label>
     <label class="f"><span>관리용 이름 (나만 보여요)</span><input type="text" id="eLabel" maxlength="60" value="${esc(a.label || '')}"></label>
+    <label class="f"><span>인스타 아이디 (나만 보여요, @ 없이)</span><input type="text" id="eIg" maxlength="200" autocapitalize="off" value="${esc(a.ig_handle || '')}" placeholder="예: wedding_liming"><small>매일 공개 지표·프로필 캡처를 모을 때 써요.</small></label>
     <label class="f"><span>상태</span><select id="eStatus">
       <option value="approved" ${p.status === 'approved' ? 'selected' : ''}>참여 중</option>
       <option value="inactive" ${p.status === 'inactive' ? 'selected' : ''}>비활성 (현황판에서 숨김, 기록은 보존)</option></select></label>
@@ -1379,7 +1553,9 @@ function editParticipant(p, after) {
       const nick = $('#eNick').value.trim();
       if (!nick) return ($('#eErr').textContent = ERR.invalid_nickname);
       await updParticipant(p.id, { status: $('#eStatus').value, nickname: nick });
-      await updPA(p.id, { label: $('#eLabel').value.trim() || null });
+      const ig = $('#eIg').value.trim().replace(/^@/, '').replace(/^https?:\/\/(www\.)?instagram\.com\//i, '').replace(/\/.*$/, '');
+      if (ig && !/^[A-Za-z0-9_.]{1,30}$/.test(ig)) return ($('#eErr').textContent = '인스타 아이디는 영문·숫자·_·. 만 써 주세요.');
+      await updPA(p.id, { label: $('#eLabel').value.trim() || null, ig_handle: ig || null });
       closeSheet(); toast('저장했어요'); after();
     } catch (err) { $('#eErr').textContent = errMsg(err); }
   };
