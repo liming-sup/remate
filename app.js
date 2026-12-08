@@ -1482,7 +1482,10 @@ async function adminInsta(body) {
   const byPost = {};
   for (const x of metrics) (byPost[x.post_id] ||= []).push(x);   // 최신 날짜가 앞
   const pa = S.admin.pa;
-  const shots = Object.values(pa).map((a) => a.ig_profile && a.ig_profile.shot).filter(Boolean);
+  const profRows = await selectAll('profile_metrics', (q) => q.select('*').eq('ok', true).order('fetched_on', { ascending: false }));
+  const profBy = {};
+  for (const x of profRows) (profBy[x.participant_id] ||= []).push(x);   // 최신 날짜가 앞
+  const shots = Object.values(pa).flatMap((a) => [a.ig_profile && a.ig_profile.shot, a.ig_profile_end && a.ig_profile_end.shot]).filter(Boolean);
   let signed = {};
   if (shots.length) {
     const { data } = await sb.storage.from('admin-private').createSignedUrls(shots, 3600);
@@ -1493,28 +1496,40 @@ async function adminInsta(body) {
   const allPosts = S.data.posts || [];
   const noHandle = ps.filter((p) => !(pa[p.id] && pa[p.id].ig_handle));
   const sumOf = (pid, k) => allPosts.filter((x) => x.participant_id === pid).reduce((n, x) => n + ((byPost[x.id] && byPost[x.id][0] && byPost[x.id][0][k]) || 0), 0);
+  const growOf = (pid, k) => { const st = (pa[pid] || {}).ig_profile || {}; const now = (profBy[pid] || [])[0]; return now && st[k] != null && now[k] != null ? now[k] - st[k] : null; };
   const sortKey = S.instaSort || 'name';
-  if (sortKey !== 'name') ps.sort((a, b) => sumOf(b.id, sortKey) - sumOf(a.id, sortKey));
+  if (sortKey === 'fgrow') ps.sort((a, b) => (growOf(b.id, 'followers') ?? -1e9) - (growOf(a.id, 'followers') ?? -1e9));
+  else if (sortKey !== 'name') ps.sort((a, b) => sumOf(b.id, sortKey) - sumOf(a.id, sortKey));
   body.innerHTML = `
   <div class="card pink">
     <div class="row between"><h2 style="font-size:17px">📈 인스타 지표 <span class="chip gray">관리자만 보여요</span></h2>
       <select id="instaSort" style="width:auto;min-height:36px;padding:4px 10px;font-size:14px">
-        <option value="name" ${sortKey === 'name' ? 'selected' : ''}>가나다순</option><option value="views" ${sortKey === 'views' ? 'selected' : ''}>조회수 합</option>
+        <option value="name" ${sortKey === 'name' ? 'selected' : ''}>가나다순</option><option value="fgrow" ${sortKey === 'fgrow' ? 'selected' : ''}>팔로워 증가</option><option value="views" ${sortKey === 'views' ? 'selected' : ''}>조회수 합</option>
         <option value="likes" ${sortKey === 'likes' ? 'selected' : ''}>좋아요 합</option><option value="comments" ${sortKey === 'comments' ? 'selected' : ''}>댓글 합</option></select></div>
     <p class="small muted" style="margin:6px 0 0">마지막 수집: <b>${last ? dt(last) : '아직 없음'}</b> · 게시물 링크 ${allPosts.length}개${noHandle.length ? ` · 인스타 아이디 없는 참가자 ${noHandle.length}명` : ''}</p>
-    <p class="tiny muted" style="margin:6px 0 0">운영자 맥에서 매일 오전 10시에 공개된 숫자만 모아요(맥이 꺼져 있던 날은 켜질 때). 릴스는 조회수·좋아요·댓글, 사진은 좋아요·댓글. 저장·공유 수는 인스타 정책상 계정 주인만 볼 수 있어 모으지 않아요. 비공개 계정·숨긴 좋아요는 '–'로 보여요.</p>
+    <p class="tiny muted" style="margin:6px 0 0">운영자 맥에서 하루 1번 공개된 숫자만 모아요(맥이 켜져 있을 때). 프로필 캡처는 시작 때 1번 찍고 그대로 두며, 챌린지가 끝난 다음 날 '끝' 캡처를 따로 1번 찍어요. 팔로워·게시물 수는 매일 기록해 시작과 비교해요. 릴스는 조회수·좋아요·댓글, 사진은 좋아요·댓글. 저장·공유 수는 인스타 정책상 계정 주인만 볼 수 있어 모으지 않아요. 비공개 계정·숨긴 좋아요는 '–'로 보여요.</p>
   </div>
   <div class="iglist">${ps.map((p) => {
     const a = pa[p.id] || {};
     const pr = a.ig_profile || {};
     const posts = allPosts.filter((x) => x.participant_id === p.id).sort((x, y) => x.posted_on.localeCompare(y.posted_on));
     const img = pr.shot && signed[pr.shot];
+    const pe = a.ig_profile_end || {}; const imgEnd = pe.shot && signed[pe.shot];
+    const hist = profBy[p.id] || []; const now = hist[0]; const prev = hist[1];
+    const growLine = (k, label) => {
+      if (pr[k] == null && !now) return '';
+      const d = now && pr[k] != null && now[k] != null ? now[k] - pr[k] : null;
+      return `<tr><th>${label}</th><td>${fmtN(pr[k])}</td><td>${now ? fmtN(now[k]) : '–'}${prev ? fmtD(now[k], prev[k]) : ''}</td><td class="${d > 0 ? 'gup' : d < 0 ? 'gdown' : ''}">${d == null ? '–' : (d > 0 ? '+' : '') + d.toLocaleString('ko-KR')}</td></tr>`;
+    };
     return `<div class="igcard">
       <div class="ighead">
-        ${img ? `<a href="${esc(img)}" target="_blank" rel="noopener" class="igshot"><img src="${esc(img)}" alt="${esc(p.nickname)} 프로필 캡처" loading="lazy"></a>` : '<div class="igshot empty">캡처 없음</div>'}
+        <div class="igshots">
+          ${img ? `<a href="${esc(img)}" target="_blank" rel="noopener" class="igshot"><img src="${esc(img)}" alt="${esc(p.nickname)} 시작 프로필 캡처" loading="lazy"><span>시작 ${pr.captured_at ? md(pr.captured_at.slice(0, 10)) : ''}</span></a>` : '<div class="igshot empty">캡처 없음</div>'}
+          ${imgEnd ? `<a href="${esc(imgEnd)}" target="_blank" rel="noopener" class="igshot"><img src="${esc(imgEnd)}" alt="${esc(p.nickname)} 끝 프로필 캡처" loading="lazy"><span>끝 ${md(pe.captured_at.slice(0, 10))}</span></a>` : ''}
+        </div>
         <div class="grow"><b>${esc(p.nickname)}</b>
           <div class="small">${a.ig_handle ? `<a href="https://www.instagram.com/${esc(a.ig_handle)}/" target="_blank" rel="noopener">@${esc(a.ig_handle)}</a>` : '<span class="needlink">인스타 아이디 없음 — 참가자 탭에서 수정</span>'}</div>
-          ${pr.followers != null ? `<div class="tiny muted">팔로워 ${fmtN(pr.followers)} · 게시물 ${fmtN(pr.posts)}${pr.captured_at ? ` · ${dt(pr.captured_at)} 캡처` : ''}</div>` : (pr.ok === false ? '<div class="tiny needlink">프로필을 못 찾았어요(아이디 확인)</div>' : '')}
+          ${pr.followers != null || now ? `<table class="igg"><thead><tr><th></th><th>시작</th><th>지금${now ? ` <small>${md(now.fetched_on)}</small>` : ''}</th><th>성장</th></tr></thead><tbody>${growLine('followers', '팔로워')}${growLine('posts', '게시물')}</tbody></table>` : (pr.ok === false ? '<div class="tiny needlink">프로필을 못 찾았어요(아이디 확인)</div>' : '')}
           <div class="tiny muted">합계 · 조회 ${fmtN(sumOf(p.id, 'views'))} · 좋아요 ${fmtN(sumOf(p.id, 'likes'))} · 댓글 ${fmtN(sumOf(p.id, 'comments'))}</div></div>
       </div>
       ${posts.length ? `<div class="tablewrap"><table class="igt"><thead><tr><th>올린 날</th><th>구분</th><th>조회</th><th>좋아요</th><th>댓글</th></tr></thead><tbody>${posts.map((x) => {
@@ -1523,7 +1538,7 @@ async function adminInsta(body) {
           <td>${fmtN(m0.views)}${fmtD(m0.views, m1.views)}</td><td>${fmtN(m0.likes)}${fmtD(m0.likes, m1.likes)}</td><td>${fmtN(m0.comments)}${fmtD(m0.comments, m1.comments)}</td></tr>`; }).join('')}</tbody></table></div>`
         : '<div class="tiny muted" style="margin-top:8px">아직 링크를 올린 게시물이 없어요.</div>'}
     </div>`; }).join('')}</div>
-  <p class="tiny muted" style="margin-top:12px">↑ 옆 숫자는 하루 전 수집과의 차이예요. 이 숫자는 참가자 화면 어디에도 나오지 않아요.</p>`;
+  <p class="tiny muted" style="margin-top:12px">'성장'은 시작 캡처 때와 비교한 차이, 숫자 아래 작은 숫자는 하루 전 수집과의 차이예요. 이 숫자는 참가자 화면 어디에도 나오지 않아요.</p>`;
   $('#instaSort').onchange = (e) => { S.instaSort = e.target.value; adminInsta(body); };
 }
 async function updParticipant(id, patch) {

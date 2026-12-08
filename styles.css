@@ -472,3 +472,11 @@ table.board .nick button{all:unset;cursor:pointer;color:var(--ink);text-decorati
 .igt a{color:var(--pink-d);text-decoration:none;font-weight:700}
 .dlt{display:block;font-size:11px;font-weight:700}
 .dlt.up{color:#2F7F5E}.dlt.down{color:#C4532E}
+.igshots{flex:none;display:flex;gap:6px}
+.igshot{position:relative}
+.igshot span{position:absolute;left:0;right:0;bottom:0;background:rgba(0,0,0,.55);color:#fff;font-size:10px;font-weight:700;text-align:center;padding:2px 0}
+.igg{border-collapse:collapse;margin-top:6px;font-size:12.5px}
+.igg th,.igg td{padding:3px 8px 3px 0;text-align:right;white-space:nowrap;vertical-align:top}
+.igg th:first-child{text-align:left;color:var(--mute);font-weight:700}
+.igg thead th{font-size:11px;color:var(--mute);font-weight:700}
+.igg td.gup{color:#2F7F5E;font-weight:800}.igg td.gdown{color:#C4532E;font-weight:800}
