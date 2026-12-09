@@ -480,3 +480,12 @@ table.board .nick button{all:unset;cursor:pointer;color:var(--ink);text-decorati
 .igg th:first-child{text-align:left;color:var(--mute);font-weight:700}
 .igg thead th{font-size:11px;color:var(--mute);font-weight:700}
 .igg td.gup{color:#2F7F5E;font-weight:800}.igg td.gdown{color:#C4532E;font-weight:800}
+
+/* 다른 리메이트 게시물 링크 */
+.lnkbtn{display:inline-flex;align-items:center;gap:1px;margin-left:6px;padding:1px 7px;border:1px solid var(--line);border-radius:999px;background:#fff;font-size:12px;line-height:1.6;cursor:pointer;vertical-align:middle}
+.lnkbtn small{font-size:11px;font-weight:800;color:var(--pink-d)}
+.lnkbtn:hover{border-color:var(--pink-d)}
+.crew .who{display:inline-flex;align-items:center;min-width:0}
+.linklist{list-style:none;margin:6px 0 0;padding:0;display:grid;gap:6px}
+.linklist a{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:10px 12px;border:1px solid var(--line);border-radius:12px;background:#fff;text-decoration:none;color:inherit;font-size:14px}
+.linklist a b{color:var(--pink-d);font-size:13px;white-space:nowrap}

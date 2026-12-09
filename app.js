@@ -246,6 +246,20 @@ function indexPosts() {
 }
 function slotPost(pid, mid) { return (S.data.slotPost[pid] || {})[mid] || null; }
 function extrasOf(pid, week) { return (S.data.extras[pid] || []).filter((x) => !week || x.week === week); }
+function postsOf(pid) { return (S.data.posts || []).filter((x) => x.participant_id === pid).sort((a, b) => a.week - b.week || (a.mission_id ? 0 : 1) - (b.mission_id ? 0 : 1) || a.posted_on.localeCompare(b.posted_on)); }
+function linksBtn(pid) { const n = postsOf(pid).length; return n ? `<button class="lnkbtn" data-links="${pid}" title="올린 게시물 보기" aria-label="올린 게시물 ${n}개 보기">🔗<small>${n}</small></button>` : ''; }
+function bindLinks(root) { $$('[data-links]', root).forEach((b) => (b.onclick = (e) => { e.stopPropagation(); openLinksSheet(b.dataset.links); })); }
+function openLinksSheet(pid) {
+  const p = S.data.participants.find((x) => x.id === pid);
+  const mt = Object.fromEntries((S.data.missions || []).map((m) => [m.id, m.title]));
+  const xs = postsOf(pid);
+  const weeks = [...new Set(xs.map((x) => x.week))];
+  openSheet(`<div class="row between"><h3>🔗 ${esc(p.nickname)}님이 올린 게시물</h3><span class="chip">${xs.length}개</span></div>
+    ${weeks.map((w) => `<div class="mrow"><b>WEEK ${w}</b><ul class="linklist">${xs.filter((x) => x.week === w).map((x) => `
+      <li><a href="${esc(x.url)}" target="_blank" rel="noopener"><span>${x.mission_id ? esc(mt[x.mission_id] || '업로드') : '추가 업로드'}</span><b>인스타에서 보기 ↗</b></a></li>`).join('')}</ul></div>`).join('')}
+    <p class="tiny muted" style="margin:10px 0 0">본인이 체크하면서 함께 올린 링크예요. 들어가서 좋아요·댓글로 응원해 주세요!</p>
+    <div class="actions"><button class="btn ghost" onclick="closeSheet()">닫기</button></div>`);
+}
 function linkChip(url) { return `<a class="plink" href="${esc(url)}" target="_blank" rel="noopener" onclick="event.stopPropagation()">🔗 게시물</a>`; }
 /* 참가자가 볼 수 있는 미션(관리자는 비공개도 데이터에 있으니 여기서 거른다) */
 function visibleMissions(kind, week) {
@@ -466,7 +480,7 @@ function checkItemHtml(mission, pid, opt = {}) {
   const locked = mission.kind === 'upload' && ws > today && !done;
   const ro = opt.readonly || (c.status !== 'active' && !S.me.is_admin);
   const post = mission.kind === 'upload' ? slotPost(pid, mission.id) : null;
-  const showLink = !opt.readonly || S.me.is_admin;
+  const showLink = true;   // 게시물 링크는 같은 방 리메이트끼리 공개(지표 숫자는 관리자만)
   const sub = mission.kind === 'upload'
     ? (done ? (post ? (showLink ? linkChip(post.url) : '') : (ro || opt.readonly ? '' : '<span class="needlink">🔗 눌러서 게시물 링크를 추가해 주세요</span>'))
       : locked ? `${md(ws)}부터 체크할 수 있어요` : '올리고 링크와 함께 체크')
@@ -718,6 +732,7 @@ function renderHome(me) {
   const more = $('#crewMore');
   if (more) more.onclick = () => { S.crewOpen = !S.crewOpen; renderHome(me); };
   $$('#crew [data-p]').forEach((b) => (b.onclick = () => openPersonSheet(b.dataset.p)));
+  bindLinks($('#crew'));
   if (S.scrollTo && $('#' + S.scrollTo)) { const el = $('#' + S.scrollTo); S.scrollTo = null; setTimeout(() => window.scrollTo({ top: el.getBoundingClientRect().top + scrollY - 140, behavior: 'smooth' }), 60); }
   afterGrowthView(pid);
 }
@@ -734,7 +749,7 @@ function crewHtml(pid, w) {
   const cands = rows.filter((x) => x.g.candidate || x.p.completed_confirmed_at).length;
   const shown = S.crewOpen ? rows : rows.slice(0, CREW_FOLD);
   const line = ({ p, g }) => { const wk = g.weeks[w - 1]; const mine = p.id === pid; return `
-    <li class="${mine ? 'me' : ''}"><div class="lbl"><button data-p="${p.id}">${mine ? '<span class="mebadge">나</span>' : ''}${esc(p.nickname)}${p.completed_confirmed_at ? ' 🏅' : ''}</button>
+    <li class="${mine ? 'me' : ''}"><div class="lbl"><span class="who"><button data-p="${p.id}">${mine ? '<span class="mebadge">나</span>' : ''}${esc(p.nickname)}${p.completed_confirmed_at ? ' 🏅' : ''}</button>${linksBtn(p.id)}</span>
       <span class="n">${g.up}/${r.uploads}</span></div>
       <div class="bar${mine ? '' : ' soft'}"><i style="--w:${pct(g.up, r.uploads)}%"></i></div>
       <div class="tiny muted">WEEK ${w} 업로드 ${wk.up}/${wk.upTotal}${g.ltTotal ? ` · 레터 미션 ${g.lt}/${g.ltTotal}` : ''}</div></li>`; };
@@ -742,7 +757,7 @@ function crewHtml(pid, w) {
   <div class="sec-title"><h2>👭 다 같이 진행 중</h2><span class="sub">${rows.length}명 · 평균 업로드 ${Math.round(avg * 10) / 10}개${cands ? ` · 완주 후보 ${cands}명` : ''}</span></div>
   <div class="card"><ul class="crew" id="crew">${shown.map(line).join('')}</ul>
     ${rows.length > CREW_FOLD ? `<button class="linkbtn" id="crewMore" style="margin-top:8px">${S.crewOpen ? '접기 ▲' : `전체 ${rows.length}명 보기 ▼`}</button>` : ''}
-    <div class="row between" style="margin-top:8px"><span class="tiny muted">스스로 체크한 기록이에요. 이름을 누르면 주차별로 볼 수 있어요.</span><a class="tiny" href="#/board" style="color:var(--pink-d);font-weight:700;white-space:nowrap">현황판 ›</a></div></div>`;
+    <div class="row between" style="margin-top:8px"><span class="tiny muted">스스로 체크한 기록이에요. 이름을 누르면 주차별로, 🔗를 누르면 올린 게시물을 볼 수 있어요.</span><a class="tiny" href="#/board" style="color:var(--pink-d);font-weight:700;white-space:nowrap">현황판 ›</a></div></div>`;
 }
 function daysBetween(a, b) {
   const p = (s) => { const [y, m, d] = s.split('-').map(Number); return Date.UTC(y, m - 1, d); };
@@ -776,7 +791,7 @@ function renderBoard() {
   let table;
   if (S.boardTab === 'upload') {
     table = `<table class="board"><thead><tr><th class="nick">닉네임</th><th>전체</th>${Array.from({ length: c.weeks }, (_, i) => `<th>${i + 1}주차${i + 1 === cw ? ' ✦' : ''}<br><span style="font-weight:600">${md(weekRange(c, i + 1)[0])}~</span></th>`).join('')}</tr></thead><tbody>
-      ${people.map((p) => { const g = prog[p.id]; return `<tr class="${me && me.id === p.id ? 'me' : ''}"><td class="nick"><button data-p="${p.id}">${esc(p.nickname)}</button>${p.completed_confirmed_at ? ' 🏅' : ''}</td>
+      ${people.map((p) => { const g = prog[p.id]; return `<tr class="${me && me.id === p.id ? 'me' : ''}"><td class="nick"><button data-p="${p.id}">${esc(p.nickname)}</button>${p.completed_confirmed_at ? ' 🏅' : ''}${S.boardTab === 'upload' ? linksBtn(p.id) : ''}</td>
         <td class="total">${g.up}/${r.uploads}</td>${g.weeks.map((x) => `<td><span class="cell ${cellCls(x.up, x.upTotal)}">${x.up}/${x.upTotal}</span></td>`).join('')}</tr>`; }).join('')}
       </tbody></table>`;
   } else {
@@ -788,7 +803,7 @@ function renderBoard() {
   $('#app').innerHTML = `
   <div class="sec-title" style="margin-top:6px"><h2>👀 전체 리메이트 현황</h2><span class="sub">${people.length}명 참여 중</span></div>
   <div class="tabs"><button data-tab="upload" class="${S.boardTab === 'upload' ? 'on' : ''}">기본 업로드</button><button data-tab="letter" class="${S.boardTab === 'letter' ? 'on' : ''}">레터 미션</button></div>
-  <div class="row between" style="margin-bottom:8px"><span class="small muted">닉네임을 누르면 주차별 현황을 볼 수 있어요.</span>
+  <div class="row between" style="margin-bottom:8px"><span class="small muted">${S.boardTab === 'upload' ? '닉네임을 누르면 주차별 현황, 🔗를 누르면 올린 게시물을 볼 수 있어요.' : '닉네임을 누르면 주차별 현황을 볼 수 있어요.'}</span>
     <select id="sortSel" style="width:auto;min-height:36px;padding:4px 10px;font-size:14px"><option value="name" ${S.boardSort === 'name' ? 'selected' : ''}>가나다순</option><option value="done" ${S.boardSort === 'done' ? 'selected' : ''}>많이 한 순</option></select></div>
   ${people.length ? (table ? `<div class="tablewrap">${table}</div>` : `<div class="empty"><img src="${IMG('liming_letter')}" alt="">아직 발행된 레터가 없어요.</div>`)
     : '<div class="empty">아직 닉네임을 정한 참가자가 없어요.</div>'}
@@ -797,6 +812,7 @@ function renderBoard() {
   $$('[data-tab]').forEach((b) => (b.onclick = () => { S.boardTab = b.dataset.tab; renderBoard(); }));
   $('#sortSel').onchange = (e) => { S.boardSort = e.target.value; renderBoard(); };
   $$('[data-p]').forEach((b) => (b.onclick = () => openPersonSheet(b.dataset.p)));
+  bindLinks($('#app'));
 }
 function openPersonSheet(pid, opt = {}) {
   const c = S.cohort;
@@ -810,7 +826,7 @@ function openPersonSheet(pid, opt = {}) {
     const [ws, we] = weekRange(c, w);
     const ms = visibleMissions(null, w);
     html += `<div class="mrow"><div class="row between"><b>WEEK ${w}</b><span class="tiny muted">${md(ws)}~${md(we)}</span></div>
-      <ul class="checklist">${ms.length ? ms.map((m) => checkItemHtml(m, pid, { readonly: !editable })).join('') : ''}</ul></div>`;
+      <ul class="checklist">${ms.length ? ms.map((m) => checkItemHtml(m, pid, { readonly: !editable })).join('') : ''}</ul>${extrasHtml(pid, w, true)}</div>`;
   }
   html += `<div class="actions"><button class="btn ghost" onclick="closeSheet()">닫기</button></div>`;
   const sh = openSheet(html, { wide: true });
