@@ -489,3 +489,10 @@ table.board .nick button{all:unset;cursor:pointer;color:var(--ink);text-decorati
 .linklist{list-style:none;margin:6px 0 0;padding:0;display:grid;gap:6px}
 .linklist a{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:10px 12px;border:1px solid var(--line);border-radius:12px;background:#fff;text-decoration:none;color:inherit;font-size:14px}
 .linklist a b{color:var(--pink-d);font-size:13px;white-space:nowrap}
+
+/* 다 같이 진행 중: 순위 */
+.crew .rank{flex:none;display:inline-grid;place-items:center;min-width:22px;height:22px;margin-right:8px;border-radius:999px;background:#F3EFEE;color:var(--mute);font-size:12px;font-weight:800}
+.crew .rank.r1{background:#F6C445;color:#fff}
+.crew .rank.r2{background:#B9C0C8;color:#fff}
+.crew .rank.r3{background:#D59A6A;color:#fff}
+.crew li.gap{text-align:center;color:var(--mute);padding:0;line-height:1}

@@ -743,19 +743,25 @@ function crewHtml(pid, w) {
   const r = rule(c);
   const people = approvedParticipants().filter((p) => p.nickname);
   if (!people.length) return '';
-  const rows = people.map((p) => ({ p, g: progressOf(p.id) }));
-  rows.sort((a, b) => (b.p.id === pid) - (a.p.id === pid) || b.g.up - a.g.up || b.g.lt - a.g.lt || a.p.nickname.localeCompare(b.p.nickname, 'ko'));
-  const avg = rows.reduce((n, x) => n + x.g.up, 0) / rows.length;
+  // 순위: 업로드 미션 + 레터 미션 완료 개수 합(같으면 같은 순위). 추가 업로드는 미션이 아니라 안 셈.
+  const rows = people.map((p) => { const g = progressOf(p.id); return { p, g, t: g.up + g.lt }; });
+  rows.sort((a, b) => b.t - a.t || b.g.up - a.g.up || a.p.nickname.localeCompare(b.p.nickname, 'ko'));
+  rows.forEach((x, i) => (x.rank = i && rows[i - 1].t === x.t ? rows[i - 1].rank : i + 1));
+  const total = r.uploads + (rows[0] ? rows[0].g.ltTotal : 0);
+  const avg = rows.reduce((n, x) => n + x.t, 0) / rows.length;
   const cands = rows.filter((x) => x.g.candidate || x.p.completed_confirmed_at).length;
-  const shown = S.crewOpen ? rows : rows.slice(0, CREW_FOLD);
-  const line = ({ p, g }) => { const wk = g.weeks[w - 1]; const mine = p.id === pid; return `
-    <li class="${mine ? 'me' : ''}"><div class="lbl"><span class="who"><button data-p="${p.id}">${mine ? '<span class="mebadge">나</span>' : ''}${esc(p.nickname)}${p.completed_confirmed_at ? ' 🏅' : ''}</button>${linksBtn(p.id)}</span>
-      <span class="n">${g.up}/${r.uploads}</span></div>
-      <div class="bar${mine ? '' : ' soft'}"><i style="--w:${pct(g.up, r.uploads)}%"></i></div>
-      <div class="tiny muted">WEEK ${w} 업로드 ${wk.up}/${wk.upTotal}${g.ltTotal ? ` · 레터 미션 ${g.lt}/${g.ltTotal}` : ''}</div></li>`; };
+  let shown = S.crewOpen ? rows : rows.slice(0, CREW_FOLD);
+  const myRow = rows.find((x) => x.p.id === pid);
+  const meBelow = !S.crewOpen && myRow && !shown.includes(myRow);
+  const line = ({ p, g, t, rank }) => { const wk = g.weeks[w - 1]; const mine = p.id === pid; return `
+    <li class="${mine ? 'me' : ''}"><div class="lbl"><span class="who"><span class="rank${rank <= 3 && t > 0 ? ' r' + rank : ''}">${rank}</span><button data-p="${p.id}">${mine ? '<span class="mebadge">나</span>' : ''}${esc(p.nickname)}${p.completed_confirmed_at ? ' 🏅' : ''}</button>${linksBtn(p.id)}</span>
+      <span class="n">${t}/${total}</span></div>
+      <div class="bar${mine ? '' : ' soft'}"><i style="--w:${pct(t, total)}%"></i></div>
+      <div class="tiny muted">업로드 ${g.up}/${r.uploads}${g.ltTotal ? ` · 레터 미션 ${g.lt}/${g.ltTotal}` : ''} · WEEK ${w} 업로드 ${wk.up}/${wk.upTotal}</div></li>`; };
   return `
-  <div class="sec-title"><h2>👭 다 같이 진행 중</h2><span class="sub">${rows.length}명 · 평균 업로드 ${Math.round(avg * 10) / 10}개${cands ? ` · 완주 후보 ${cands}명` : ''}</span></div>
-  <div class="card"><ul class="crew" id="crew">${shown.map(line).join('')}</ul>
+  <div class="sec-title"><h2>👭 다 같이 진행 중</h2><span class="sub">${rows.length}명 · 평균 미션 ${Math.round(avg * 10) / 10}개${cands ? ` · 완주 후보 ${cands}명` : ''}</span></div>
+  <div class="card"><p class="tiny muted" style="margin:0 0 10px">업로드 미션 + 레터 미션을 완료한 개수 순이에요.</p>
+    <ul class="crew" id="crew">${shown.map(line).join('')}${meBelow ? `<li class="gap">⋯</li>${line(myRow)}` : ''}</ul>
     ${rows.length > CREW_FOLD ? `<button class="linkbtn" id="crewMore" style="margin-top:8px">${S.crewOpen ? '접기 ▲' : `전체 ${rows.length}명 보기 ▼`}</button>` : ''}
     <div class="row between" style="margin-top:8px"><span class="tiny muted">스스로 체크한 기록이에요. 이름을 누르면 주차별로, 🔗를 누르면 올린 게시물을 볼 수 있어요.</span><a class="tiny" href="#/board" style="color:var(--pink-d);font-weight:700;white-space:nowrap">현황판 ›</a></div></div>`;
 }
